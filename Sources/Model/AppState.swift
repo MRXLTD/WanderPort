@@ -37,17 +37,7 @@ final class AppState: ObservableObject {
     @Published var host = UserDefaults.standard.string(forKey: "deviceHost") ?? "10.7.0.1" {
         didSet { UserDefaults.standard.set(host, forKey: "deviceHost") }
     }
-    @Published var keepAlive = UserDefaults.standard.object(forKey: "keepAlive") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(keepAlive, forKey: "keepAlive") }
-    }
-    @Published var useBuiltInTunnel = UserDefaults.standard.object(forKey: "useBuiltInTunnel") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(useBuiltInTunnel, forKey: "useBuiltInTunnel"); startTunnelIfNeeded() }
-    }
-    @Published var keepTunnelAlive = UserDefaults.standard.bool(forKey: "keepTunnelAlive") {
-        didSet { UserDefaults.standard.set(keepTunnelAlive, forKey: "keepTunnelAlive"); updateKeeper() }
-    }
-    @Published var probing = false
-    @Published var probeSummary: String?
+    @Published var busyText: String?   // e.g. "Downloading developer image…"
     @Published var filesVersion = 0 // bumps when an imported file changes, to refresh Setup
     @Published var log: [String] = []
 
@@ -76,8 +66,6 @@ final class AppState: ObservableObject {
 
     private let link = DeviceLink()
     private let keeper = BackgroundKeeper()
-    private var peer: LoopbackPeer?
-    private lazy var peerKeys = PeerKeys.loadOrCreate(at: StoredFile.directory.appendingPathComponent("wireguard-keys.json"))
     private var playTask: Task<Void, Never>?
 
     var isConnected: Bool { if case .connected = connection { return true }; return false }
@@ -96,90 +84,35 @@ final class AppState: ObservableObject {
         Task { try? await Task.sleep(nanoseconds: 2_500_000_000); if toast == s { toast = nil } }
     }
 
-    // MARK: Built-in loopback tunnel (WireGuard peer)
-
-    /// Starts the WireGuard peer if it's enabled and not already listening (call on launch and on foreground).
-    func startTunnelIfNeeded() {
-        guard useBuiltInTunnel else {
-            if peer?.isRunning == true { peer?.stop(); note("Built-in WireGuard peer stopped.") }
-            updateKeeper()
-            return
-        }
-        if peer == nil { peer = LoopbackPeer(staticKey: peerKeys.peerKey, allowedClient: peerKeys.clientPublic) }
-        guard let peer, !peer.isRunning else { return }
-        do {
-            try peer.start()
-            note("WireGuard peer listening on 127.0.0.1:\(peer.port).")
-        } catch {
-            note("WireGuard peer failed: \(error.localizedDescription)")
-        }
-        updateKeeper()
-    }
-
-    var tunnelStats: LoopbackPeer.Stats? { useBuiltInTunnel ? peer?.stats : nil }
-    var tunnelPort: UInt16 { peer?.port ?? 51821 }
-
-    /// Writes the WireGuard profile for the official WireGuard app and returns its URL.
-    func tunnelConfigFile() -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("WanderPort.conf")
-        try? peerKeys.wireGuardConfig(port: tunnelPort).write(to: url, atomically: true, encoding: .utf8)
-        return url
-    }
-
-    /// Background location keeps the process (and the peer) alive while a route plays,
-    /// or all the time when the user wants other apps such as SideStore to use the tunnel.
+    /// Background location keeps the process alive while a route plays.
     private func updateKeeper() {
-        let need = (isPlaying && keepAlive) || (useBuiltInTunnel && keepTunnelAlive)
-        if need { keeper.start() } else { keeper.stop() }
+        if isPlaying { keeper.start() } else { keeper.stop() }
     }
 
-    // MARK: Direct connection test (no VPN)
+    // MARK: Pairing file
 
-    /// Tries to reach lockdownd at every local address without a VPN, logs each answer,
-    /// and switches the device address to the first one that gives a working session.
-    func runDirectProbe() async {
-        guard !probing else { return }
-        probing = true
-        probeSummary = nil
-        defer { probing = false }
-
-        let pairing = StoredFile.pairing.load()
-        let candidates = DirectProbe.candidates()
-        note("Direct test (no VPN): trying \(candidates.count) addresses…")
-        if pairing == nil { note("  No pairing file yet: only checking whether the port answers.") }
-
-        var openPorts: [DirectProbe.Candidate] = []
-        var working: (DirectProbe.Candidate, String)?
-        for c in candidates {
-            let tcp = await DirectProbe.tcp(c.address)
-            note("  \(c.label) \(c.address): \(tcp)")
-            guard tcp == .open else { continue }
-            openPorts.append(c)
-            guard let pairing else { continue }
-            do {
-                let version = try await link.probe(pairing: pairing, address: c.address)
-                note("    ✅ lockdown session works (iOS \(version))")
-                if working == nil { working = (c, version) }
-            } catch {
-                note("    ❌ \(error.localizedDescription)")
+    /// Imports a pairing file opened in WanderPort or dropped into its Files folder, then connects.
+    func importPairing(from url: URL? = nil) async {
+        var name: String?
+        if let url {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if let data = try? Data(contentsOf: url), StoredFile.looksLikePairing(data),
+               (try? data.write(to: StoredFile.pairing.url, options: .atomic)) != nil {
+                name = url.lastPathComponent
+            } else {
+                note("\(url.lastPathComponent) is not a pairing file.")
+                flash("Not a pairing file")
+                return
             }
-        }
-
-        if let c = working?.0 {
-            host = c.address
-            probeSummary = "Works without a VPN via \(c.label). Device address set to \(c.address)."
-            note("Direct test: SUCCESS via \(c.label) \(c.address). Device address updated.")
-            flash("No VPN needed!")
-        } else if !openPorts.isEmpty && pairing == nil {
-            probeSummary = "The port answered at \(openPorts.map(\.address).joined(separator: ", ")). Import your pairing file and run the test again."
-            note("Direct test: port open but untested (no pairing file).")
-        } else if !openPorts.isEmpty {
-            probeSummary = "The port answered, but iOS refused the session. See the log; a VPN is still needed."
-            note("Direct test: port reachable but session refused.")
         } else {
-            probeSummary = "iOS blocked every direct address. A loopback VPN is still needed."
-            note("Direct test: no direct route.")
+            name = StoredFile.importPairingFromDocuments()
         }
+        guard let name else { return }
+        filesVersion += 1
+        note("Pairing file imported (\(name)).")
+        flash("Pairing file imported")
+        await connect()
     }
 
     // MARK: Connection
@@ -189,13 +122,25 @@ final class AppState: ObservableObject {
         guard let pairing = StoredFile.pairing.load() else {
             connection = .failed(LinkError.noPairingFile.localizedDescription); return
         }
-        startTunnelIfNeeded()
         connection = .connecting
         note("Connecting to \(host)…")
+        defer { busyText = nil }
         do {
-            let r = try await link.connect(pairing: pairing, host: host,
+            let r: DeviceLink.ConnectResult
+            do {
+                r = try await link.connect(pairing: pairing, host: host,
                                            image: StoredFile.image.load(),
                                            signature: StoredFile.signature.load())
+            } catch LinkError.needsDeveloperImage where !DeveloperImage.isStored {
+                // First run: fetch the iOS 16 developer image (about 7 MB), then try again.
+                busyText = "Downloading developer image…"
+                note("Developer image not mounted. Downloading it once (about 7 MB)…")
+                try await DeveloperImage.download()
+                busyText = "Mounting developer image…"
+                r = try await link.connect(pairing: pairing, host: host,
+                                           image: StoredFile.image.load(),
+                                           signature: StoredFile.signature.load())
+            }
             connection = .connected(r.iosVersion)
             note("Connected. iOS \(r.iosVersion). Developer image \(r.imageWasAlreadyMounted ? "already mounted" : "mounted now").")
         } catch {

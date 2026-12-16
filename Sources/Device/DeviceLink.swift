@@ -16,9 +16,9 @@ enum LinkError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .noPairingFile: return "Import a pairing file first (Setup)."
+        case .noPairingFile: return "Add your pairing file in Setup first."
         case .badAddress(let a): return "“\(a)” is not a valid IP address."
-        case .needsDeveloperImage: return "The Developer Disk Image is not mounted. Import DeveloperDiskImage.dmg and its .signature in Setup."
+        case .needsDeveloperImage: return "The developer image is not mounted and could not be downloaded. Check the internet connection and try again."
         case .unsupportedVersion(let v): return "iOS \(v) uses a different location service (iOS 17+). This build targets iOS 16."
         case .notConnected: return "Not connected to the device."
         }

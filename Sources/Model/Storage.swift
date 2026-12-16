@@ -27,6 +27,48 @@ enum StoredFile: String, CaseIterable {
     }
 
     func remove() { try? FileManager.default.removeItem(at: url) }
+
+    /// Picks up a pairing file the user dropped into WanderPort's own folder
+    /// (Files app ▸ On My iPhone ▸ WanderPort, or iTunes File Sharing on a PC).
+    /// Returns the file name it imported, if any.
+    static func importPairingFromDocuments() -> String? {
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        guard let items = try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil) else { return nil }
+        let candidate = items.first { ["mobiledevicepairing", "plist"].contains($0.pathExtension.lowercased()) }
+        guard let candidate, let data = try? Data(contentsOf: candidate), looksLikePairing(data) else { return nil }
+        do {
+            try data.write(to: pairing.url, options: .atomic)
+            try? fm.removeItem(at: candidate)
+            return candidate.lastPathComponent
+        } catch { return nil }
+    }
+
+    /// A pairing file is a property list holding the host's keys and certificates.
+    static func looksLikePairing(_ data: Data) -> Bool {
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return false }
+        return plist["HostPrivateKey"] != nil && plist["HostCertificate"] != nil
+    }
+}
+
+/// The iOS 16 Developer Disk Image. The 16.4 image is accepted by every iOS 16.4–16.7 release.
+/// It is downloaded once, the first time the device reports that no image is mounted.
+enum DeveloperImage {
+    private static let base = "https://github.com/doronz88/DeveloperDiskImage/raw/main/DeveloperDiskImages/16.4/"
+
+    static var isStored: Bool { StoredFile.image.exists && StoredFile.signature.exists }
+
+    static func download() async throws {
+        for (name, file) in [("DeveloperDiskImage.dmg", StoredFile.image),
+                             ("DeveloperDiskImage.dmg.signature", StoredFile.signature)] {
+            let (tmp, response) = try await URLSession.shared.download(from: URL(string: base + name)!)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                throw URLError(.badServerResponse)
+            }
+            try? FileManager.default.removeItem(at: file.url)
+            try FileManager.default.moveItem(at: tmp, to: file.url)
+        }
+    }
 }
 
 struct SavedPlace: Codable, Identifiable, Hashable {

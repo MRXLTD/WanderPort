@@ -50,11 +50,14 @@ struct ContentView: View {
             if case .success(let url) = result { state.loadGPX(url) }
         }
         .task {
-            state.startTunnelIfNeeded()
+            await state.importPairing()   // a file dropped into WanderPort's Files folder
             if StoredFile.pairing.exists && !state.isConnected { await state.connect() }
         }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { state.startTunnelIfNeeded() }
+            if phase == .active { Task { await state.importPairing() } }
+        }
+        .onOpenURL { url in   // "Open in WanderPort" from Files, Mail or AirDrop
+            Task { await state.importPairing(from: url) }
         }
     }
 
