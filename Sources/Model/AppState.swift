@@ -9,20 +9,6 @@ enum Mode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-enum RouteStyle: String, CaseIterable, Identifiable {
-    case straight = "Straight"
-    case walk = "Walk"
-    case drive = "Drive"
-    var id: String { rawValue }
-    var transport: MKDirectionsTransportType? {
-        switch self {
-        case .straight: return nil
-        case .walk: return .walking
-        case .drive: return .automobile
-        }
-    }
-}
-
 enum ConnectionState: Equatable {
     case disconnected
     case connecting
@@ -44,20 +30,33 @@ final class AppState: ObservableObject {
     // Map / teleport
     @Published var mode: Mode = .teleport
     @Published var target: CLLocationCoordinate2D?
-    @Published var simulated: CLLocationCoordinate2D?
-    @Published var focus: CLLocationCoordinate2D?   // map recenters when this changes
+    /// The location WanderPort last sent (nil = no simulation active).
+    @Published var simulated: CLLocationCoordinate2D? = LocationMemory.loadSimulated() {
+        didSet { LocationMemory.saveSimulated(simulated) }
+    }
+    /// What iOS reports for this phone right now (equals the simulated location while simulating).
+    @Published var deviceLocation: CLLocationCoordinate2D?
+    /// The phone's last known real position, captured while no simulation was active.
+    @Published var realLocation: CLLocationCoordinate2D? = LocationMemory.loadReal()
+    @Published var camera: CameraCommand?
+    @Published var following = false   // camera follows route playback
     @Published var places: [SavedPlace] = PlacesStore.load()
+    @Published var routes: [SavedRoute] = RoutesStore.load()
     @Published var toast: String?
 
     // Route
-    @Published var waypoints: [CLLocationCoordinate2D] = []
+    @Published var routeFrom: RouteStop? { didSet { path = [] } }   // nil = current location
+    @Published var routeVia: [RouteStop] = [] { didSet { path = [] } }
+    @Published var routeTo: RouteStop? { didSet { path = [] } }
     @Published var path: [CLLocationCoordinate2D] = []
-    @Published var routeStyle: RouteStyle = .walk
-    @Published var speedKmh = UserDefaults.standard.object(forKey: "speedKmh") as? Double ?? 5 {
-        didSet { UserDefaults.standard.set(speedKmh, forKey: "speedKmh") }
+    @Published var routeStyle: RouteStyle = RouteStyle(rawValue: UserDefaults.standard.string(forKey: "routeStyle") ?? "") ?? .drive {
+        didSet {
+            UserDefaults.standard.set(routeStyle.rawValue, forKey: "routeStyle")
+            if oldValue != routeStyle { speedKmh = routeStyle.defaultSpeed; path = [] }
+        }
     }
-    @Published var loopRoute = UserDefaults.standard.bool(forKey: "loopRoute") {
-        didSet { UserDefaults.standard.set(loopRoute, forKey: "loopRoute") }
+    @Published var speedKmh = UserDefaults.standard.object(forKey: "speedKmh") as? Double ?? RouteStyle.drive.defaultSpeed {
+        didSet { UserDefaults.standard.set(speedKmh, forKey: "speedKmh") }
     }
     @Published var isBuilding = false
     @Published var isPlaying = false
@@ -66,10 +65,24 @@ final class AppState: ObservableObject {
 
     private let link = DeviceLink()
     private let keeper = BackgroundKeeper()
+    private let tracker = LocationTracker()
+    private var ignoreRealUntil = Date.distantPast
+    private var showedRealLast = false
+    private var centeredOnLaunch = false
     private var playTask: Task<Void, Never>?
 
     var isConnected: Bool { if case .connected = connection { return true }; return false }
-    var routeLength: CLLocationDistance { RouteMath.length(path.isEmpty ? waypoints : path) }
+    var routeLength: CLLocationDistance { RouteMath.length(path.isEmpty ? routePoints : path) }
+
+    /// Where the phone is as far as other apps are concerned.
+    var currentPosition: CLLocationCoordinate2D? { simulated ?? deviceLocation }
+
+    /// Start (or current position), stops and destination, in order.
+    var routePoints: [CLLocationCoordinate2D] {
+        guard let to = routeTo else { return [] }
+        guard let start = routeFrom?.coordinate ?? currentPosition else { return [] }
+        return [start] + routeVia.map(\.coordinate) + [to.coordinate]
+    }
 
     // MARK: Logging / feedback
 
@@ -205,6 +218,7 @@ final class AppState: ObservableObject {
         do {
             try await link.setLocation(latitude: c.latitude, longitude: c.longitude)
             simulated = c
+            show(c, distance: 900)
             note(String(format: "Teleported to %.6f, %.6f", c.latitude, c.longitude))
             flash("Location set")
         } catch {
@@ -219,6 +233,7 @@ final class AppState: ObservableObject {
         do {
             try await link.clearLocation()
             simulated = nil
+            ignoreRealUntil = Date().addingTimeInterval(4)   // iOS may still report the old fake fix briefly
             note("Real GPS restored.")
             flash("Real GPS restored")
         } catch {
@@ -236,6 +251,65 @@ final class AppState: ObservableObject {
         PlacesStore.save(places)
     }
 
+    // MARK: Location and camera
+
+    func startLocationUpdates() {
+        tracker.onUpdate = { [weak self] c in self?.deviceMoved(c) }
+        tracker.start()
+        if !centeredOnLaunch, let c = realLocation ?? currentPosition {
+            centeredOnLaunch = true
+            show(c, distance: 900, duration: 0)
+        }
+    }
+
+    private func deviceMoved(_ c: CLLocationCoordinate2D) {
+        deviceLocation = c
+        if simulated == nil && Date() > ignoreRealUntil {
+            realLocation = c
+            LocationMemory.saveReal(c)
+        }
+        if !centeredOnLaunch {
+            centeredOnLaunch = true
+            show(simulated == nil ? c : (realLocation ?? c), distance: 900, duration: 0)
+        }
+    }
+
+    func show(_ c: CLLocationCoordinate2D, distance: Double = 900, duration: Double = 0.5) {
+        camera = CameraCommand(center: c, distance: distance, duration: duration)
+    }
+
+    /// The map's locate button: follow the route while one plays; otherwise jump to the simulated
+    /// location, and on the next tap to the real one (and back).
+    func locate() {
+        if isPlaying {
+            following = true
+            if let s = simulated { followCamera(at: s, heading: nil, duration: 0.5) }
+            flash("Following route")
+            return
+        }
+        following = false
+        if let s = simulated {
+            if showedRealLast || realLocation == nil {
+                show(s); showedRealLast = false
+                flash("Simulated location")
+            } else {
+                show(realLocation!); showedRealLast = true
+                flash("Real location")
+            }
+        } else if let d = deviceLocation ?? realLocation {
+            show(d)
+        } else {
+            flash("Waiting for your location…")
+        }
+    }
+
+    /// The user moved the map by hand: stop following.
+    func userMovedMap() { following = false }
+
+    private func followCamera(at c: CLLocationCoordinate2D, heading: CLLocationDirection?, duration: Double) {
+        camera = CameraCommand(center: c, distance: routeStyle.followDistance, heading: heading, pitch: 45, duration: duration)
+    }
+
     // MARK: Map input
 
     func mapLongPress(_ c: CLLocationCoordinate2D) {
@@ -243,42 +317,44 @@ final class AppState: ObservableObject {
         case .teleport: target = c
         case .route:
             guard !isPlaying else { return }
-            waypoints.append(c); path = []
+            let stop = RouteStop(name: String(format: "%.5f, %.5f", c.latitude, c.longitude), c)
+            if let to = routeTo { routeVia.append(to) }
+            routeTo = stop
+            nameStop(at: c)
+        }
+    }
+
+    /// Replaces a dropped pin's coordinates with its street address once known.
+    private func nameStop(at c: CLLocationCoordinate2D) {
+        Task {
+            guard let p = try? await CLGeocoder().reverseGeocodeLocation(CLLocation(latitude: c.latitude, longitude: c.longitude)).first else { return }
+            let name = [p.name, p.locality].compactMap { $0 }.joined(separator: ", ")
+            guard !name.isEmpty else { return }
+            if routeTo?.latitude == c.latitude && routeTo?.longitude == c.longitude { routeTo?.name = name }
+            if let i = routeVia.firstIndex(where: { $0.latitude == c.latitude && $0.longitude == c.longitude }) { routeVia[i].name = name }
+            if routeFrom?.latitude == c.latitude && routeFrom?.longitude == c.longitude { routeFrom?.name = name }
         }
     }
 
     // MARK: Route
 
-    func undoWaypoint() { if !waypoints.isEmpty { waypoints.removeLast(); path = [] } }
-    func clearRoute() { stopRoute(); waypoints = []; path = []; progress = 0 }
-
-    func loadGPX(_ url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else { flash("Can't read file"); return }
-        let pts = GPXReader.read(data)
-        guard pts.count >= 2 else { flash("No track points in GPX"); return }
-        stopRoute()
-        mode = .route
-        waypoints = pts
-        path = pts          // GPX is already a dense path
-        routeStyle = .straight
-        focus = pts.first
-        note("Loaded GPX with \(pts.count) points.")
-    }
+    func clearRoute() { stopRoute(); routeFrom = nil; routeVia = []; routeTo = nil; path = []; progress = 0 }
 
     func buildRoute() async {
-        guard waypoints.count >= 2 else { flash("Add 2+ waypoints (long‑press map)"); return }
+        guard routeTo != nil else { flash("Choose a destination"); return }
+        let pts = routePoints
+        guard pts.count >= 2 else { flash("Waiting for your location…"); return }
         isBuilding = true
         defer { isBuilding = false }
         do {
-            path = try await RouteMath.buildPath(waypoints: waypoints, transport: routeStyle.transport)
+            path = try await RouteMath.buildPath(waypoints: pts, transport: routeStyle.transport)
             note("Route built: \(path.count) points, \(Int(routeLength)) m.")
         } catch {
-            path = waypoints
+            path = pts
             note("Directions failed (\(error.localizedDescription)); using straight lines.")
-            flash("Using straight lines")
+            flash("No street route found, using straight lines")
         }
+        if !isPlaying { camera = CameraCommand(fit: path) }
     }
 
     func playRoute() async {
@@ -289,6 +365,7 @@ final class AppState: ObservableObject {
         guard await ensureConnected() else { flash("Not connected, open Setup"); return }
 
         isPlaying = true; isPaused = false; progress = 0
+        following = true
         updateKeeper()
         let route = path
         playTask = Task { [weak self] in
@@ -301,34 +378,36 @@ final class AppState: ObservableObject {
     func stopRoute() {
         playTask?.cancel(); playTask = nil
         isPlaying = false; isPaused = false
+        following = false
         updateKeeper()
     }
 
-    /// Walks the path at the chosen speed, sending one update per second.
+    /// Travels the path at the chosen speed, sending one update per second.
     private func runRoute(_ route: [CLLocationCoordinate2D]) async {
         let total = max(RouteMath.length(route), 1)
         let tick: Double = 1.0
-        repeat {
-            var travelled: Double = 0
-            for (a, b) in zip(route, route.dropFirst()) {
-                let seg = RouteMath.distance(a, b)
-                var along: Double = 0
-                while along < seg {
-                    if Task.isCancelled { return }
-                    while isPaused { try? await Task.sleep(nanoseconds: 250_000_000); if Task.isCancelled { return } }
-                    let c = RouteMath.interpolate(a, b, seg > 0 ? along / seg : 1)
-                    await send(c)
-                    progress = min((travelled + along) / total, 1)
-                    try? await Task.sleep(nanoseconds: UInt64(tick * 1_000_000_000))
-                    along += max(speedKmh, 0.5) / 3.6 * tick
-                }
-                travelled += seg
+        var travelled: Double = 0
+        for (a, b) in zip(route, route.dropFirst()) {
+            let seg = RouteMath.distance(a, b)
+            let heading = RouteMath.bearing(a, b)
+            var along: Double = 0
+            while along < seg {
+                if Task.isCancelled { return }
+                while isPaused { try? await Task.sleep(nanoseconds: 250_000_000); if Task.isCancelled { return } }
+                let c = RouteMath.interpolate(a, b, seg > 0 ? along / seg : 1)
+                await send(c)
+                if following { followCamera(at: c, heading: heading, duration: tick) }
+                progress = min((travelled + along) / total, 1)
+                try? await Task.sleep(nanoseconds: UInt64(tick * 1_000_000_000))
+                along += max(speedKmh, 0.5) / 3.6 * tick
             }
-            if let last = route.last { await send(last) }
-            progress = 1
-        } while loopRoute && !Task.isCancelled
+            travelled += seg
+        }
+        if let last = route.last { await send(last) }
+        progress = 1
 
         isPlaying = false; isPaused = false
+        following = false
         updateKeeper()
         note("Route finished.")
         flash("Route finished")
@@ -341,5 +420,40 @@ final class AppState: ObservableObject {
         } catch {
             note("Update failed: \(error.localizedDescription)")
         }
+    }
+
+    // MARK: Favourite routes
+
+    var defaultRouteName: String {
+        let from = routeFrom?.name ?? "Current location"
+        return "\(from) → \(routeTo?.name ?? "?")"
+    }
+
+    func saveRoute(_ name: String) {
+        guard let to = routeTo else { return }
+        let r = SavedRoute(name: name.isEmpty ? defaultRouteName : name, from: routeFrom, via: routeVia,
+                           to: to, style: routeStyle, speedKmh: speedKmh)
+        routes.insert(r, at: 0)
+        RoutesStore.save(routes)
+        flash("Route saved")
+    }
+
+    func deleteRoutes(at offsets: IndexSet) {
+        routes.remove(atOffsets: offsets)
+        RoutesStore.save(routes)
+    }
+
+    /// Puts a favourite route on the map (ready to play).
+    func load(_ r: SavedRoute) {
+        stopRoute()
+        mode = .route
+        routeStyle = r.style
+        speedKmh = r.speedKmh
+        routeFrom = r.from
+        routeVia = r.via
+        routeTo = r.to
+        progress = 0
+        let pts = routePoints
+        if pts.count >= 2 { camera = CameraCommand(fit: pts) }
     }
 }

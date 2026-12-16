@@ -19,9 +19,8 @@ enum RouteMath {
 
     /// Turns a waypoint list into a dense path, following streets when a transport type is given.
     static func buildPath(waypoints: [CLLocationCoordinate2D],
-                          transport: MKDirectionsTransportType?) async throws -> [CLLocationCoordinate2D] {
+                          transport: MKDirectionsTransportType) async throws -> [CLLocationCoordinate2D] {
         guard waypoints.count >= 2 else { return waypoints }
-        guard let transport else { return waypoints }
 
         var path: [CLLocationCoordinate2D] = []
         for (a, b) in zip(waypoints, waypoints.dropFirst()) {
@@ -40,6 +39,15 @@ enum RouteMath {
         return path
     }
 
+    /// Compass bearing from a to b, in degrees (0 = north).
+    static func bearing(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> CLLocationDirection {
+        let φ1 = a.latitude * .pi / 180, φ2 = b.latitude * .pi / 180
+        let Δλ = (b.longitude - a.longitude) * .pi / 180
+        let y = sin(Δλ) * cos(φ2)
+        let x = cos(φ1) * sin(φ2) - sin(φ1) * cos(φ2) * cos(Δλ)
+        return (atan2(y, x) * 180 / .pi + 360).truncatingRemainder(dividingBy: 360)
+    }
+
     /// Parses "lat, lon" (also "lat lon").
     static func parseCoordinate(_ text: String) -> CLLocationCoordinate2D? {
         let parts = text.replacingOccurrences(of: ",", with: " ")
@@ -47,26 +55,5 @@ enum RouteMath {
             .compactMap { Double($0) }
         guard parts.count == 2, abs(parts[0]) <= 90, abs(parts[1]) <= 180 else { return nil }
         return .init(latitude: parts[0], longitude: parts[1])
-    }
-}
-
-/// Minimal GPX reader: trkpt, rtept and wpt elements, in document order.
-final class GPXReader: NSObject, XMLParserDelegate {
-    private var points: [CLLocationCoordinate2D] = []
-
-    static func read(_ data: Data) -> [CLLocationCoordinate2D] {
-        let r = GPXReader()
-        let p = XMLParser(data: data)
-        p.delegate = r
-        p.parse()
-        return r.points
-    }
-
-    func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
-                qualifiedName: String?, attributes: [String: String] = [:]) {
-        guard ["trkpt", "rtept", "wpt"].contains(name),
-              let lat = attributes["lat"].flatMap(Double.init),
-              let lon = attributes["lon"].flatMap(Double.init) else { return }
-        points.append(.init(latitude: lat, longitude: lon))
     }
 }

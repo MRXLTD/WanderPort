@@ -2,36 +2,46 @@ import SwiftUI
 import UniformTypeIdentifiers
 import CoreLocation
 
-enum Sheet: String, Identifiable {
-    case setup, search, places
-    var id: String { rawValue }
+enum Sheet: Identifiable {
+    case setup, places
+    case search(SearchPurpose)
+    var id: String {
+        switch self {
+        case .setup: return "setup"
+        case .places: return "places"
+        case .search(let p): return "search-\(p.rawValue)"
+        }
+    }
 }
 
 struct ContentView: View {
     @EnvironmentObject var state: AppState
     @Environment(\.scenePhase) private var scenePhase
     @State private var sheet: Sheet?
-    @State private var importingGPX = false
 
     var body: some View {
         ZStack(alignment: .top) {
             MapView(state: state).ignoresSafeArea()
 
-            topBar
-                .padding(.horizontal, 10)
-                .padding(.top, 4)
+            VStack(spacing: 6) {
+                topBar
+                if state.simulated != nil { simulationChip }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 4)
 
             if let t = state.toast {
                 Text(t)
                     .font(.footnote.weight(.semibold))
                     .padding(.horizontal, 12).padding(.vertical, 6)
                     .background(.ultraThickMaterial, in: Capsule())
-                    .padding(.top, 52)
+                    .padding(.top, 92)
                     .transition(.opacity)
             }
         }
+        .overlay(alignment: .bottomTrailing) { locateButton.padding(.trailing, 12).padding(.bottom, 10) }
         .safeAreaInset(edge: .bottom) {
-            ControlPanel(importGPX: { importingGPX = true }, showPlaces: { sheet = .places })
+            ControlPanel(search: { sheet = .search($0) })
                 .padding(.horizontal, 8)
                 .padding(.bottom, 4)
         }
@@ -40,16 +50,15 @@ struct ContentView: View {
             Group {
                 switch s {
                 case .setup: SetupView()
-                case .search: SearchView()
+                case .search(let purpose): SearchView(purpose: purpose)
                 case .places: PlacesView()
                 }
             }
             .environmentObject(state)
         }
-        .fileImporter(isPresented: $importingGPX, allowedContentTypes: [UTType(filenameExtension: "gpx") ?? .xml, .xml, .data]) { result in
-            if case .success(let url) = result { state.loadGPX(url) }
-        }
+        .animation(.easeInOut(duration: 0.2), value: state.simulated != nil)
         .task {
+            state.startLocationUpdates()
             await state.importPairing()   // a file dropped into WanderPort's Files folder
             if StoredFile.pairing.exists && !state.isConnected { await state.connect() }
         }
@@ -75,10 +84,47 @@ struct ContentView: View {
 
             Spacer(minLength: 0)
 
-            roundButton("magnifyingglass") { sheet = .search }
+            roundButton("magnifyingglass") { sheet = .search(.place) }
             roundButton("star") { sheet = .places }
             roundButton("gearshape") { sheet = .setup }
         }
+    }
+
+    /// Shown while a simulated location is active; Stop restores the real GPS.
+    private var simulationChip: some View {
+        HStack(spacing: 8) {
+            Image(systemName: state.isPlaying ? "location.north.line.fill" : "mappin.and.ellipse")
+                .foregroundStyle(Color.wpBlue)
+            Text(state.isPlaying ? "Simulating route" : "Simulated location")
+                .font(.footnote.weight(.medium))
+            Button {
+                Task { await state.resetLocation() }
+            } label: {
+                Text("Stop").font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Color.red.opacity(0.85), in: Capsule())
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 12).padding(.trailing, 5).frame(height: 34)
+        .background(.ultraThickMaterial, in: Capsule())
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .transition(.opacity)
+    }
+
+    /// Google Maps–style locate button: current (or simulated) location, then the real one;
+    /// during a route it switches the camera back to "follow".
+    private var locateButton: some View {
+        Button { state.locate() } label: {
+            Image(systemName: state.following ? "location.north.line.fill" : "location")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Color.wpBlue)
+                .frame(width: 44, height: 44)
+                .background(.ultraThickMaterial, in: Circle())
+                .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
+        }
+        .buttonStyle(.plain)
     }
 
     private func roundButton(_ icon: String, action: @escaping () -> Void) -> some View {

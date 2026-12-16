@@ -1,48 +1,87 @@
 import SwiftUI
 
+/// Favourites: saved places (teleport targets) and saved routes (with Drive/Walk and speed).
 struct PlacesView: View {
     @EnvironmentObject var state: AppState
     @Environment(\.dismiss) private var dismiss
+    @State private var tab = 0
 
     var body: some View {
         NavigationStack {
             List {
-                if state.places.isEmpty {
-                    Text("Drop a pin, then tap ★ to save it here.").foregroundStyle(.secondary)
+                Picker("Show", selection: $tab) {
+                    Text("Places").tag(0)
+                    Text("Routes").tag(1)
                 }
-                ForEach(state.places) { p in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(p.name)
-                            Text(String(format: "%.5f, %.5f", p.latitude, p.longitude))
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Go") {
-                            state.mode = .teleport
-                            state.target = p.coordinate
-                            state.focus = p.coordinate
-                            Task { await state.teleport(to: p.coordinate) }
-                            dismiss()
-                        }
-                        .buttonStyle(.borderedProminent).controlSize(.small)
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        state.mode = .teleport
-                        state.target = p.coordinate
-                        state.focus = p.coordinate
-                        dismiss()
-                    }
-                }
-                .onDelete { state.deletePlaces(at: $0) }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+
+                if tab == 0 { places } else { routes }
             }
-            .navigationTitle("Saved places")
+            .navigationTitle("Favourites")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) { EditButton() }
             }
         }
+    }
+
+    @ViewBuilder private var places: some View {
+        if state.places.isEmpty {
+            Text("Drop a pin in Teleport, then tap ★ to save it here.").foregroundStyle(.secondary)
+        }
+        ForEach(state.places) { p in
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(p.name)
+                    Text(String(format: "%.5f, %.5f", p.latitude, p.longitude))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Go") {
+                    state.mode = .teleport
+                    state.target = p.coordinate
+                    Task { await state.teleport(to: p.coordinate) }
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent).controlSize(.small)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                state.mode = .teleport
+                state.target = p.coordinate
+                state.show(p.coordinate)
+                dismiss()
+            }
+        }
+        .onDelete { state.deletePlaces(at: $0) }
+    }
+
+    @ViewBuilder private var routes: some View {
+        if state.routes.isEmpty {
+            Text("Set up a route, then tap ★ to save it here.").foregroundStyle(.secondary)
+        }
+        ForEach(state.routes) { r in
+            HStack {
+                Image(systemName: r.style.icon).foregroundStyle(Color.wpBlue).frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(r.name).lineLimit(1)
+                    Text("\(r.style.rawValue) · \(Int(r.speedKmh)) km/h\(r.via.isEmpty ? "" : " · \(r.via.count) stops")")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Start") {
+                    state.load(r)
+                    Task { await state.playRoute() }
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent).controlSize(.small)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { state.load(r); dismiss() }
+        }
+        .onDelete { state.deleteRoutes(at: $0) }
     }
 }
