@@ -15,7 +15,8 @@ path = "src/lib.rs"
 [dependencies]
 # Cloned next to this folder by CI (see .github/workflows/build.yml).
 idevice-ffi = { path = "../idevice-src/ffi" }
-isideload = { version = "=0.6.4", default-features = false, features = ["tokio-mt", "fs-storage"] }
+# "install" must stay on: isideload 0.6.4 does not compile without it (it is otherwise unused here).
+isideload = { version = "=0.6.4", default-features = false, features = ["install", "tokio-mt", "fs-storage"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 plist = "1"
