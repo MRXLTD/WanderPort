@@ -38,6 +38,17 @@ struct SetupView: View {
                     Text("The developer image is downloaded and mounted automatically the first time (about 7 MB). Routes keep running in the background on their own.")
                 }
 
+                Section {
+                    Picker("When WanderPort closes", selection: $state.keepLocationOnClose) {
+                        Text("Restore real GPS").tag(false)
+                        Text("Keep simulated location").tag(true)
+                    }
+                } footer: {
+                    Text(state.keepLocationOnClose
+                         ? "The simulated location stays after you swipe WanderPort away, until you tap Stop or restart the phone."
+                         : "Swiping WanderPort away restores your real location. WanderPort stays active in the background while a location is simulated so it can do this.")
+                }
+
                 if case .failed(let msg) = state.connection {
                     Section { Text(msg).font(.footnote).foregroundStyle(.red) }
                 }

@@ -23,6 +23,10 @@ final class AppState: ObservableObject {
     @Published var host = UserDefaults.standard.string(forKey: "deviceHost") ?? "10.7.0.1" {
         didSet { UserDefaults.standard.set(host, forKey: "deviceHost") }
     }
+    /// What happens to a simulated location when WanderPort is closed (swiped away).
+    @Published var keepLocationOnClose = UserDefaults.standard.bool(forKey: "keepLocationOnClose") {
+        didSet { UserDefaults.standard.set(keepLocationOnClose, forKey: "keepLocationOnClose"); updateKeeper() }
+    }
     @Published var busyText: String?   // e.g. "Downloading developer image…"
     @Published var filesVersion = 0 // bumps when an imported file changes, to refresh Setup
     @Published var log: [String] = []
@@ -77,6 +81,7 @@ final class AppState: ObservableObject {
         let link = self.link
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification,
                                                object: nil, queue: nil) { _ in
+            guard !UserDefaults.standard.bool(forKey: "keepLocationOnClose") else { return }
             link.clearLocationBlocking(timeout: 3)
             LocationMemory.saveSimulated(nil)
         }
@@ -85,7 +90,7 @@ final class AppState: ObservableObject {
     /// Every launch starts on the real GPS: clears any simulation left from a previous session
     /// (for example if iOS ended WanderPort without warning).
     func restoreRealGPSOnLaunch() async {
-        guard !launchCleared, isConnected, !isPlaying else { return }
+        guard !launchCleared, !keepLocationOnClose, isConnected, !isPlaying else { return }
         launchCleared = true
         do {
             try await link.clearLocation()
@@ -127,7 +132,8 @@ final class AppState: ObservableObject {
 
     /// Background location keeps the process alive while a route plays.
     private func updateKeeper() {
-        if isPlaying || simulated != nil { keeper.start() } else { keeper.stop() }
+        // While simulating in "restore on close" mode, stay alive so iOS tells us when the app is closed.
+        if isPlaying || (simulated != nil && !keepLocationOnClose) { keeper.start() } else { keeper.stop() }
     }
 
     // MARK: Pairing file
