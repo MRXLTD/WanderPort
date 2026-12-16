@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel  # arm64 macOS runners were at capacity (Dec 2026)
     env:
       IDEVICE_REF: ${{ github.event.inputs.idevice_ref || 'master' }}
     steps:
