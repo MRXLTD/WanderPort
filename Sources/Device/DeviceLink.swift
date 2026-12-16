@@ -209,6 +209,45 @@ final class DeviceLink: @unchecked Sendable {
         return done.wait(timeout: .now() + timeout) == .success && ok
     }
 
+    // MARK: Provisioning profiles (signing refresh)
+
+    /// Installs a provisioning profile on the phone (misagent). Apps already signed with the same
+    /// certificate pick it up at their next launch; nothing is reinstalled.
+    func installProfile(_ data: Data) async throws {
+        try await run { [self] in
+            guard boundIf == nil, let provider else { throw LinkError.notConnected }
+            var client: OpaquePointer?
+            try check(misagent_connect(provider, &client), "Connect to profile service")
+            guard let client else { throw LinkError.notConnected }
+            defer { misagent_client_free(client) }
+            try data.withUnsafeBytes { raw in
+                let p = raw.bindMemory(to: UInt8.self).baseAddress
+                try check(misagent_install(client, p, data.count), "Install profile")
+            }
+        }
+    }
+
+    /// All provisioning profiles installed on the phone (raw signed data).
+    func installedProfiles() async throws -> [Data] {
+        try await run { [self] in
+            guard boundIf == nil, let provider else { throw LinkError.notConnected }
+            var client: OpaquePointer?
+            try check(misagent_connect(provider, &client), "Connect to profile service")
+            guard let client else { throw LinkError.notConnected }
+            defer { misagent_client_free(client) }
+            var ptrs: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?
+            var lens: UnsafeMutablePointer<Int>?
+            var count = 0
+            try check(misagent_copy_all(client, &ptrs, &lens, &count), "List profiles")
+            defer { misagent_free_profiles(ptrs, lens, count) }
+            var out: [Data] = []
+            if let ptrs, let lens {
+                for i in 0..<count { if let p = ptrs[i] { out.append(Data(bytes: p, count: lens[i])) } }
+            }
+            return out
+        }
+    }
+
     // MARK: Internals (queue only)
 
     private func sendSet(_ lat: String, _ lon: String) throws {

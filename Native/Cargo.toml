@@ -1,0 +1,26 @@
+# One static library for the app: the idevice C API (device connection, location, profiles)
+# plus WanderPort's signing refresh (Apple ID sign-in and provisioning profiles, via isideload).
+# Both must live in one Rust static library; two would clash at link time.
+[package]
+name = "wanderport-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "wanderport_native"
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+[dependencies]
+# Cloned next to this folder by CI (see .github/workflows/build.yml).
+idevice-ffi = { path = "../idevice-src/ffi" }
+isideload = { version = "=0.6.4", default-features = false, features = ["tokio-mt", "fs-storage"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+plist = "1"
+rootcause = "0.13"
+
+[profile.release]
+opt-level = "s"
+panic = "abort"

@@ -37,17 +37,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: idevice-src -> target
+          workspaces: Native -> target
 
-      - name: Build idevice FFI static library (iOS arm64)
-        working-directory: idevice-src/ffi
+      # One static library: the idevice C API plus WanderPort's signing refresh (Native/).
+      - name: Build native library (iOS arm64)
+        working-directory: Native
         run: |
           export IPHONEOS_DEPLOYMENT_TARGET=16.0
           export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(xcrun --sdk iphoneos --show-sdk-path)"
           cargo build --release --target aarch64-apple-ios
-          LIB=$(find .. -path '*aarch64-apple-ios/release/libidevice_ffi.a' | head -n1)
-          HDR=idevice.h; [ -f "$HDR" ] || HDR=../cpp/include/idevice.h
-          echo "lib: $LIB  header: $HDR"
+          LIB=target/aarch64-apple-ios/release/libwanderport_native.a
+          HDR=../idevice-src/ffi/idevice.h; [ -f "$HDR" ] || HDR=../idevice-src/cpp/include/idevice.h
+          echo "lib: $LIB  header: $HDR"; ls -la "$LIB"
           mkdir -p "$GITHUB_WORKSPACE/Vendor/lib" "$GITHUB_WORKSPACE/Vendor/include"
           cp "$LIB" "$GITHUB_WORKSPACE/Vendor/lib/"
           cp "$HDR" "$GITHUB_WORKSPACE/Vendor/include/idevice.h"
@@ -63,7 +64,7 @@ jobs:
           xcodebuild -project WanderPort.xcodeproj -scheme WanderPort \
             -sdk iphoneos -configuration Release -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build | tee xcodebuild.log | grep -E "error:|warning: .*WanderPort|BUILD" || true
+            build | tee xcodebuild.log | grep -E "error:|warning: .*WanderPort|BUILD|Undefined symbol" || true
           test -d build/Build/Products/Release-iphoneos/WanderPort.app
 
       - name: Package IPA

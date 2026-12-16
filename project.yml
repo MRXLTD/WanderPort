@@ -26,10 +26,12 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         ARCHS: arm64
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridge/WanderPort-Bridging-Header.h
-        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/Vendor/include
+        HEADER_SEARCH_PATHS:
+          - $(PROJECT_DIR)/Vendor/include
+          - $(PROJECT_DIR)/Native
         LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/Vendor/lib
         OTHER_LDFLAGS:
-          - -lidevice_ffi
+          - -lwanderport_native
           - -lc++
           - -lz
           - -lresolv

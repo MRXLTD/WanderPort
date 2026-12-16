@@ -49,6 +49,7 @@ struct ContentView: View {
                 .padding(.bottom, 4)
         }
         .animation(.easeInOut(duration: 0.2), value: state.toast)
+        .modifier(TwoFactorPrompt(signing: state.signing))
         .sheet(item: $sheet) { s in
             Group {
                 switch s {
@@ -65,9 +66,10 @@ struct ContentView: View {
             await state.importPairing()   // a file dropped into WanderPort's Files folder
             if StoredFile.pairing.exists && !state.isConnected { await state.connect() }
             await state.restoreRealGPSOnLaunch()
+            await state.signingCheck()
         }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { Task { await state.importPairing() } }
+            if phase == .active { Task { await state.importPairing(); await state.signingCheck() } }
         }
         .onOpenURL { url in   // "Open in WanderPort" from Files, Mail or AirDrop
             Task { await state.importPairing(from: url) }

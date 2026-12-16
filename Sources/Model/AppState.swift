@@ -83,6 +83,9 @@ final class AppState: ObservableObject {
     @Published var linkLost = false       // route auto-paused: the phone stopped accepting updates
 
     private let link = DeviceLink()
+    let signing = SigningManager()
+    /// For the background refresh task, which iOS starts outside any view.
+    static weak var shared: AppState?
     private let keeper = BackgroundKeeper()
     private let tracker = LocationTracker()
     private var ignoreRealUntil = Date.distantPast
@@ -91,6 +94,7 @@ final class AppState: ObservableObject {
     private var launchCleared = false
 
     init() {
+        defer { AppState.shared = self }
         // Closing WanderPort (swiping it away) restores the real GPS. iOS only tells a running app,
         // which is why the background keeper stays on while a location is simulated.
         let link = self.link
@@ -100,6 +104,31 @@ final class AppState: ObservableObject {
             link.clearLocationBlocking(timeout: 3)
             LocationMemory.saveSimulated(nil)
         }
+    }
+
+    // MARK: Signing
+
+    /// After connecting / returning to the app: read the real expiry, refresh if 6.5 days have passed.
+    func signingCheck() async {
+        guard isConnected else { return }
+        await signing.readInstalledExpiry(from: link)
+        await signing.refreshIfDue(link: link, interactive: true, log: { [weak self] in self?.note($0) })
+    }
+
+    /// The Refresh signing now button.
+    func refreshSigning() async {
+        guard await ensureConnected() else { flash("Connect first (LocalDevVPN on)"); return }
+        if await signing.refresh(link: link, log: { [weak self] in self?.note($0) }) {
+            flash("Signing renewed")
+        }
+    }
+
+    /// iOS background time: connect, then refresh if due. No prompts are possible here.
+    func backgroundSigningRefresh() async -> Bool {
+        guard signing.hasCredentials, signing.isDue else { return true }
+        if !isConnected { await connect() }
+        guard isConnected else { return false }
+        return await signing.refreshIfDue(link: link, interactive: false, log: { [weak self] in self?.note($0) })
     }
 
     /// Every launch starts on the real GPS: clears any simulation left from a previous session

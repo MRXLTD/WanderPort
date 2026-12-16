@@ -82,6 +82,11 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>
+		<string>fetch</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.local.wanderport.signing-refresh</string>
 	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>WanderPort keeps itself running in the background while a route is playing.</string>

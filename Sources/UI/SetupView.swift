@@ -38,6 +38,8 @@ struct SetupView: View {
                     Text("The developer image is downloaded and mounted automatically the first time (about 7 MB). Routes keep running in the background on their own.")
                 }
 
+                SigningSection(signing: state.signing)
+
                 Section {
                     Picker("When WanderPort closes", selection: $state.keepLocationOnClose) {
                         Text("Restore real GPS").tag(false)
@@ -81,6 +83,7 @@ struct SetupView: View {
                     }
                 }
             }
+            .modifier(TwoFactorPrompt(signing: state.signing))
             .navigationTitle("Setup")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }

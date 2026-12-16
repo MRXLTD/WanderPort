@@ -5,3 +5,4 @@ Payload/
 *.xcodeproj
 idevice-src/
 .DS_Store
+Native/target/
