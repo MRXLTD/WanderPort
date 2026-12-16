@@ -1,0 +1,13 @@
+# Checks whether GitHub's Apple-silicon macOS runners are picking up jobs again.
+name: Runner probe
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/runner-probe.yml]
+  workflow_dispatch:
+jobs:
+  arm64:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - run: uname -m && sw_vers && date -u
