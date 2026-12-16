@@ -26,6 +26,24 @@ struct SetupView: View {
                 } header: { Text("Device") }
 
                 Section {
+                    Toggle("Built-in WireGuard peer", isOn: $state.useBuiltInTunnel)
+                    if state.useBuiltInTunnel {
+                        TimelineView(.periodic(from: .now, by: 2)) { _ in
+                            tunnelStatus
+                        }
+                        ShareLink(item: state.tunnelConfigFile(),
+                                  preview: SharePreview("WanderPort WireGuard profile")) {
+                            Label("Export profile to WireGuard", systemImage: "square.and.arrow.up")
+                        }
+                        Toggle("Keep tunnel alive in background", isOn: $state.keepTunnelAlive)
+                    }
+                } header: { Text("1 · Loopback VPN") } footer: {
+                    Text(state.useBuiltInTunnel
+                         ? "Install the free WireGuard app, tap Export and choose WireGuard, then switch the WanderPort tunnel on. Only 10.7.0.1 goes through it; your internet traffic doesn't. Keep-alive lets SideStore use this tunnel too while WanderPort is in the background."
+                         : "Use another loopback VPN (LocalDevVPN, StosVPN, SideStore's WireGuard) that makes this iPhone reachable at the device address below.")
+                }
+
+                Section {
                     fileRow("Pairing file", .pairing)
                     HStack {
                         Text("Device address")
@@ -36,14 +54,14 @@ struct SetupView: View {
                             .autocorrectionDisabled()
                             .frame(maxWidth: 140)
                     }
-                } header: { Text("1 · Pairing & loopback VPN") } footer: {
-                    Text("Import the same .mobiledevicepairing / .plist file you use for SideStore. Keep the loopback VPN (LocalDevVPN, StosVPN or WireGuard loopback) turned on; it exposes this iPhone at 10.7.0.1.")
+                } header: { Text("2 · Pairing") } footer: {
+                    Text("Import the same .mobiledevicepairing / .plist file you use for SideStore.")
                 }
 
                 Section {
                     fileRow("DeveloperDiskImage.dmg", .image)
                     fileRow("…dmg.signature", .signature)
-                } header: { Text("2 · Developer Disk Image (iOS 16)") } footer: {
+                } header: { Text("3 · Developer Disk Image (iOS 16)") } footer: {
                     Text("Needed once per reboot. Use the iOS 16.4 image, which also works on 16.5–16.7. If it's already mounted, the files are not needed.")
                 }
 
@@ -99,6 +117,25 @@ struct SetupView: View {
             if file.exists {
                 Button("Remove", role: .destructive) { file.remove(); state.filesVersion += 1 }
             }
+        }
+    }
+
+    @ViewBuilder private var tunnelStatus: some View {
+        if let st = state.tunnelStats {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Circle().fill(st.listening ? (st.handshakes > 0 ? Color.green : Color.orange) : Color.red)
+                        .frame(width: 8, height: 8)
+                    Text(st.listening
+                         ? (st.handshakes > 0 ? "WireGuard connected" : "Waiting for WireGuard…")
+                         : "Not listening")
+                        .font(.subheadline)
+                }
+                Text(st.error ?? "127.0.0.1:\(state.tunnelPort) · \(st.handshakes) handshakes · \(st.packets) packets")
+                    .font(.caption).foregroundStyle(st.error == nil ? Color.secondary : Color.red)
+            }
+        } else {
+            Text("Starting…").font(.subheadline).foregroundStyle(.secondary)
         }
     }
 

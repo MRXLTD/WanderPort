@@ -39,7 +39,10 @@ jobs:
             sleep 3
           done
           sudo env PATH="$PATH" wg show || true
-          tail -n 3 peer.log
+          sleep 2
+          tail -n 1 peer.log
+          tail -n 1 peer.log | grep -q "handshakes=[1-9]"
+          tail -n 1 peer.log | grep -q "packets=[1-9]"
           sudo env PATH="$PATH" wg-quick down "$PWD/wgtest.conf" || true
           test "$ok" = 1 && grep -q "Directory listing" page.html
           echo "E2E PASSED: TCP to 10.7.0.1 was mirrored back to this machine"

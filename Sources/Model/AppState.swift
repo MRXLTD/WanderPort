@@ -40,6 +40,12 @@ final class AppState: ObservableObject {
     @Published var keepAlive = UserDefaults.standard.object(forKey: "keepAlive") as? Bool ?? true {
         didSet { UserDefaults.standard.set(keepAlive, forKey: "keepAlive") }
     }
+    @Published var useBuiltInTunnel = UserDefaults.standard.object(forKey: "useBuiltInTunnel") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(useBuiltInTunnel, forKey: "useBuiltInTunnel"); startTunnelIfNeeded() }
+    }
+    @Published var keepTunnelAlive = UserDefaults.standard.bool(forKey: "keepTunnelAlive") {
+        didSet { UserDefaults.standard.set(keepTunnelAlive, forKey: "keepTunnelAlive"); updateKeeper() }
+    }
     @Published var filesVersion = 0 // bumps when an imported file changes, to refresh Setup
     @Published var log: [String] = []
 
@@ -68,6 +74,8 @@ final class AppState: ObservableObject {
 
     private let link = DeviceLink()
     private let keeper = BackgroundKeeper()
+    private var peer: LoopbackPeer?
+    private lazy var peerKeys = PeerKeys.loadOrCreate(at: StoredFile.directory.appendingPathComponent("wireguard-keys.json"))
     private var playTask: Task<Void, Never>?
 
     var isConnected: Bool { if case .connected = connection { return true }; return false }
@@ -86,6 +94,43 @@ final class AppState: ObservableObject {
         Task { try? await Task.sleep(nanoseconds: 2_500_000_000); if toast == s { toast = nil } }
     }
 
+    // MARK: Built-in loopback tunnel (WireGuard peer)
+
+    /// Starts the WireGuard peer if it's enabled and not already listening (call on launch and on foreground).
+    func startTunnelIfNeeded() {
+        guard useBuiltInTunnel else {
+            if peer?.isRunning == true { peer?.stop(); note("Built-in WireGuard peer stopped.") }
+            updateKeeper()
+            return
+        }
+        if peer == nil { peer = LoopbackPeer(staticKey: peerKeys.peerKey, allowedClient: peerKeys.clientPublic) }
+        guard let peer, !peer.isRunning else { return }
+        do {
+            try peer.start()
+            note("WireGuard peer listening on 127.0.0.1:\(peer.port).")
+        } catch {
+            note("WireGuard peer failed: \(error.localizedDescription)")
+        }
+        updateKeeper()
+    }
+
+    var tunnelStats: LoopbackPeer.Stats? { useBuiltInTunnel ? peer?.stats : nil }
+    var tunnelPort: UInt16 { peer?.port ?? 51821 }
+
+    /// Writes the WireGuard profile for the official WireGuard app and returns its URL.
+    func tunnelConfigFile() -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("WanderPort.conf")
+        try? peerKeys.wireGuardConfig(port: tunnelPort).write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    /// Background location keeps the process (and the peer) alive while a route plays,
+    /// or all the time when the user wants other apps such as SideStore to use the tunnel.
+    private func updateKeeper() {
+        let need = (isPlaying && keepAlive) || (useBuiltInTunnel && keepTunnelAlive)
+        if need { keeper.start() } else { keeper.stop() }
+    }
+
     // MARK: Connection
 
     func connect() async {
@@ -93,6 +138,7 @@ final class AppState: ObservableObject {
         guard let pairing = StoredFile.pairing.load() else {
             connection = .failed(LinkError.noPairingFile.localizedDescription); return
         }
+        startTunnelIfNeeded()
         connection = .connecting
         note("Connecting to \(host)…")
         do {
@@ -212,7 +258,7 @@ final class AppState: ObservableObject {
         guard await ensureConnected() else { flash("Not connected, open Setup"); return }
 
         isPlaying = true; isPaused = false; progress = 0
-        if keepAlive { keeper.start() }
+        updateKeeper()
         let route = path
         playTask = Task { [weak self] in
             await self?.runRoute(route)
@@ -224,7 +270,7 @@ final class AppState: ObservableObject {
     func stopRoute() {
         playTask?.cancel(); playTask = nil
         isPlaying = false; isPaused = false
-        keeper.stop()
+        updateKeeper()
     }
 
     /// Walks the path at the chosen speed, sending one update per second.
@@ -252,7 +298,7 @@ final class AppState: ObservableObject {
         } while loopRoute && !Task.isCancelled
 
         isPlaying = false; isPaused = false
-        keeper.stop()
+        updateKeeper()
         note("Route finished.")
         flash("Route finished")
     }

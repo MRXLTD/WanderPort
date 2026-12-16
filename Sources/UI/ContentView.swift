@@ -9,6 +9,7 @@ enum Sheet: String, Identifiable {
 
 struct ContentView: View {
     @EnvironmentObject var state: AppState
+    @Environment(\.scenePhase) private var scenePhase
     @State private var sheet: Sheet?
     @State private var importingGPX = false
 
@@ -49,7 +50,11 @@ struct ContentView: View {
             if case .success(let url) = result { state.loadGPX(url) }
         }
         .task {
+            state.startTunnelIfNeeded()
             if StoredFile.pairing.exists && !state.isConnected { await state.connect() }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { state.startTunnelIfNeeded() }
         }
     }
 
