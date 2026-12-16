@@ -40,13 +40,19 @@ struct PlacesView: View {
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Go") {
-                    state.mode = .teleport
-                    state.target = p.coordinate
-                    Task { await state.teleport(to: p.coordinate) }
-                    dismiss()
+                HStack(spacing: 6) {
+                    placeButton("car.fill", "Drive") {
+                        Task { await state.travel(to: p, style: .drive) }
+                    }
+                    placeButton("figure.walk", "Walk") {
+                        Task { await state.travel(to: p, style: .walk) }
+                    }
+                    placeButton("mappin.and.ellipse", "Teleport") {
+                        state.mode = .teleport
+                        state.target = p.coordinate
+                        Task { await state.teleport(to: p.coordinate) }
+                    }
                 }
-                .buttonStyle(.borderedProminent).controlSize(.small)
             }
             .contentShape(Rectangle())
             .onTapGesture {
@@ -57,6 +63,23 @@ struct PlacesView: View {
             }
         }
         .onDelete { state.deletePlaces(at: $0) }
+    }
+
+    /// One of a place's Drive / Walk / Teleport buttons.
+    private func placeButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            dismiss()
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: icon).font(.system(size: 16, weight: .semibold))
+                Text(label).font(.system(size: 10, weight: .semibold))
+            }
+            .frame(width: 58, height: 44)
+            .foregroundStyle(.white)
+            .background(Color.wpBlue, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.borderless)   // keeps the three taps separate inside the list row
     }
 
     @ViewBuilder private var routes: some View {

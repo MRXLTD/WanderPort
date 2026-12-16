@@ -692,6 +692,18 @@ final class AppState: ObservableObject {
     }
 
     /// Puts a favourite route on the map (ready to play).
+    /// Favourite place → Drive or Walk there from the current position, starting at once.
+    func travel(to p: SavedPlace, style: RouteStyle) async {
+        stopRoute()
+        mode = .route
+        routeStyle = style
+        routeFrom = nil
+        routeVia = []
+        routeTo = RouteStop(name: p.name, p.coordinate)
+        progress = 0
+        await playRoute()
+    }
+
     func load(_ r: SavedRoute) {
         stopRoute()
         mode = .route
