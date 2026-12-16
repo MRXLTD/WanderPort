@@ -46,6 +46,13 @@ final class DeviceLink: @unchecked Sendable {
     private var simulator: OpaquePointer?
     private var pairingData = Data()
     private var host = "10.7.0.1"
+    /// When set, every socket is pinned to this VPN interface instead of following the routing
+    /// table (works around iOS 16 sending 10.7.0.1 out over Wi‑Fi with some LocalDevVPN settings).
+    private var boundIf: UInt32?
+
+    init() {
+        idevice_set_global_timeout(8) // never hang forever on an unreachable address
+    }
 
     struct ConnectResult {
         let iosVersion: String
@@ -60,36 +67,25 @@ final class DeviceLink: @unchecked Sendable {
 
     // MARK: Public API
 
-    func connect(pairing: Data, host: String, image: Data?, signature: Data?) async throws -> ConnectResult {
+    func connect(pairing: Data, host: String, boundTo: UInt32? = nil,
+                 image: Data?, signature: Data?) async throws -> ConnectResult {
         try await run { [self] in
             teardown()
             guard !pairing.isEmpty else { throw LinkError.noPairingFile }
             pairingData = pairing
             self.host = host
+            self.boundIf = boundTo
 
-            let prov = try makeProvider()
-            provider = prov
+            if boundIf == nil { provider = try makeProvider() }
 
-            let version = (try? readProductVersion(prov)) ?? "?"
+            let version = try readProductVersion()
             if let major = Int(version.split(separator: ".").first ?? ""), major >= 17 {
                 throw LinkError.unsupportedVersion(version)
             }
 
-            let already = try ensureDeveloperImage(prov, image: image, signature: signature)
-            simulator = try openSimulator(prov)
+            let already = try ensureDeveloperImage(image: image, signature: signature)
+            simulator = try openSimulator()
             return ConnectResult(iosVersion: version, imageWasAlreadyMounted: already)
-        }
-    }
-
-    /// Diagnostics: opens a lockdown session at `address` and returns the iOS version.
-    /// Doesn't touch the current connection.
-    func probe(pairing: Data, address: String) async throws -> String {
-        try await run { [self] in
-            guard !pairing.isEmpty else { throw LinkError.noPairingFile }
-            pairingData = pairing
-            let prov = try makeProvider(host: address)
-            defer { idevice_provider_free(prov) }
-            return try readProductVersion(prov)
         }
     }
 
@@ -136,18 +132,16 @@ final class DeviceLink: @unchecked Sendable {
 
     private func reopenSimulator() throws {
         if let s = simulator { lockdown_location_simulation_free(s); simulator = nil }
-        if provider == nil {
-            guard !pairingData.isEmpty else { throw LinkError.notConnected }
-            provider = try makeProvider()
-        }
+        guard !pairingData.isEmpty else { throw LinkError.notConnected }
+        if boundIf == nil && provider == nil { provider = try makeProvider() }
         do {
-            simulator = try openSimulator(provider!)
+            simulator = try openSimulator()
         } catch {
+            guard boundIf == nil else { throw error }
             // Provider itself may be stale; rebuild it from scratch.
             if let p = provider { idevice_provider_free(p); provider = nil }
-            let p = try makeProvider()
-            provider = p
-            simulator = try openSimulator(p)
+            provider = try makeProvider()
+            simulator = try openSimulator()
         }
     }
 
@@ -181,14 +175,67 @@ final class DeviceLink: @unchecked Sendable {
         return prov
     }
 
-    private func readProductVersion(_ prov: OpaquePointer) throws -> String {
-        var client: OpaquePointer?
-        try check(lockdownd_connect(prov, &client), "Connect to lockdownd")
-        defer { if let client { lockdownd_client_free(client) } }
+    // MARK: Sockets pinned to the VPN interface (used when boundIf is set)
 
-        let pf = try makePairingHandle()
-        defer { idevice_pairing_file_free(pf) }
-        try check(lockdownd_start_session(client, pf), "Start lockdown session (is the pairing file for this iPhone?)")
+    /// An idevice handle over a fresh socket to `host:port`, pinned to the VPN interface.
+    private func boundDevice(port: UInt16) throws -> OpaquePointer {
+        guard let ifIndex = boundIf else { throw LinkError.notConnected }
+        let fd: Int32
+        switch DirectProbe.openSocket(host, port: port, timeoutMs: 5000, boundTo: ifIndex) {
+        case .success(let s): fd = s
+        case .failure(let r): throw IdeviceError(code: -1, message: "Connect to \(host):\(port) failed: \(r)")
+        }
+        defer { close(fd) } // idevice_from_fd keeps its own duplicate
+        var dev: OpaquePointer?
+        try check(idevice_from_fd(fd, "WanderPort", &dev), "Open device socket")
+        guard let dev else { throw LinkError.notConnected }
+        return dev
+    }
+
+    /// A lockdown client with a session already started.
+    private func lockdownClient() throws -> OpaquePointer {
+        var client: OpaquePointer?
+        if boundIf != nil {
+            let dev = try boundDevice(port: 62078)
+            try check(lockdownd_new(dev, &client), "Connect to lockdownd") // consumes dev
+        } else {
+            guard let provider else { throw LinkError.notConnected }
+            try check(lockdownd_connect(provider, &client), "Connect to lockdownd")
+        }
+        guard let client else { throw LinkError.notConnected }
+        do {
+            let pf = try makePairingHandle()
+            defer { idevice_pairing_file_free(pf) }
+            try check(lockdownd_start_session(client, pf), "Start lockdown session (is the pairing file for this iPhone?)")
+        } catch {
+            lockdownd_client_free(client); throw error
+        }
+        return client
+    }
+
+    /// Starts a lockdown service and returns a pinned, ready-to-use socket to it.
+    private func boundService(_ name: String) throws -> OpaquePointer {
+        let client = try lockdownClient()
+        defer { lockdownd_client_free(client) }
+        var port: UInt16 = 0
+        var ssl = false
+        try check(lockdownd_start_service(client, name, &port, &ssl), "Start \(name)")
+        let dev = try boundDevice(port: port)
+        if ssl {
+            do {
+                let pf = try makePairingHandle()
+                defer { idevice_pairing_file_free(pf) }
+                try check(idevice_start_session(dev, pf, false), "Secure \(name)")
+            } catch {
+                idevice_free(dev); throw error
+            }
+        }
+        return dev
+    }
+
+    private func readProductVersion() throws -> String {
+        let client = try lockdownClient()
+        defer { lockdownd_client_free(client) }
 
         var node: plist_t?
         try check(lockdownd_get_value(client, "ProductVersion", nil, &node), "Read iOS version")
@@ -202,9 +249,15 @@ final class DeviceLink: @unchecked Sendable {
     }
 
     /// Returns true if an image was already mounted (mounts persist until reboot).
-    private func ensureDeveloperImage(_ prov: OpaquePointer, image: Data?, signature: Data?) throws -> Bool {
+    private func ensureDeveloperImage(image: Data?, signature: Data?) throws -> Bool {
         var mounter: OpaquePointer?
-        try check(image_mounter_connect(prov, &mounter), "Connect to image mounter")
+        if boundIf != nil {
+            let dev = try boundService("com.apple.mobile.mobile_image_mounter")
+            try check(image_mounter_new(dev, &mounter), "Connect to image mounter")
+        } else {
+            guard let provider else { throw LinkError.notConnected }
+            try check(image_mounter_connect(provider, &mounter), "Connect to image mounter")
+        }
         defer { if let mounter { image_mounter_free(mounter) } }
 
         var sig: UnsafeMutablePointer<UInt8>?
@@ -230,9 +283,15 @@ final class DeviceLink: @unchecked Sendable {
         return false
     }
 
-    private func openSimulator(_ prov: OpaquePointer) throws -> OpaquePointer {
+    private func openSimulator() throws -> OpaquePointer {
         var sim: OpaquePointer?
-        try check(lockdown_location_simulation_connect(prov, &sim), "Start location service")
+        if boundIf != nil {
+            let dev = try boundService("com.apple.dt.simulatelocation")
+            try check(lockdown_location_simulation_new(dev, &sim), "Start location service")
+        } else {
+            guard let provider else { throw LinkError.notConnected }
+            try check(lockdown_location_simulation_connect(provider, &sim), "Start location service")
+        }
         guard let sim else { throw LinkError.notConnected }
         return sim
     }

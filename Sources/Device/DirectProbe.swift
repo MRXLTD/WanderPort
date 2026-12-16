@@ -93,37 +93,84 @@ enum DirectProbe {
         return out
     }
 
-    /// Plain TCP connect with a timeout, off the main thread.
-    static func tcp(_ host: String, port: UInt16 = 62078, timeoutMs: Int32 = 2000) async -> TCPResult {
+    /// A VPN tunnel interface (utun*) with an IPv4 address, e.g. LocalDevVPN's.
+    struct VPNInterface: Hashable {
+        let name: String
+        let index: UInt32
+        let address: String
+    }
+
+    static func vpnInterfaces() -> [VPNInterface] {
+        var out: [VPNInterface] = []
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return out }
+        defer { freeifaddrs(list) }
+        for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let ifa = p.pointee
+            guard (ifa.ifa_flags & UInt32(IFF_UP)) != 0, let sa = ifa.ifa_addr,
+                  sa.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+            let name = String(cString: ifa.ifa_name)
+            guard name.hasPrefix("utun") else { continue }
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                var a = $0.pointee.sin_addr
+                _ = inet_ntop(AF_INET, &a, &buf, socklen_t(INET_ADDRSTRLEN))
+            }
+            let v = VPNInterface(name: name, index: if_nametoindex(ifa.ifa_name), address: String(cString: buf))
+            if !out.contains(v) { out.append(v) }
+        }
+        return out
+    }
+
+    /// Plain TCP connect with a timeout, off the main thread. With `boundTo`, the socket is
+    /// pinned to that interface (IP_BOUND_IF), ignoring the routing table.
+    static func tcp(_ host: String, port: UInt16 = 62078, timeoutMs: Int32 = 2000, boundTo: UInt32? = nil) async -> TCPResult {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
-                cont.resume(returning: tcpSync(host, port: port, timeoutMs: timeoutMs))
+                switch openSocket(host, port: port, timeoutMs: timeoutMs, boundTo: boundTo) {
+                case .success(let fd): close(fd); cont.resume(returning: .open)
+                case .failure(let r): cont.resume(returning: r)
+                }
             }
         }
     }
 
-    private static func tcpSync(_ host: String, port: UInt16, timeoutMs: Int32) -> TCPResult {
-        guard let addr = SocketAddress(host: host, port: port) else { return .failed("not an IP address") }
+    /// Connects and returns the socket (caller closes it), or why it failed.
+    static func openSocket(_ host: String, port: UInt16, timeoutMs: Int32, boundTo: UInt32?) -> Result<Int32, TCPResult> {
+        guard let addr = SocketAddress(host: host, port: port) else { return .failure(.failed("not an IP address")) }
         let fd = socket(addr.family, SOCK_STREAM, IPPROTO_TCP)
-        guard fd >= 0 else { return .failed("socket: \(String(cString: strerror(errno)))") }
-        defer { close(fd) }
+        guard fd >= 0 else { return .failure(.failed("socket: \(String(cString: strerror(errno)))")) }
+        var keep = false
+        defer { if !keep { close(fd) } }
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK)
+        if var idx = boundTo {
+            let level = addr.family == AF_INET6 ? IPPROTO_IPV6 : IPPROTO_IP
+            let opt: Int32 = addr.family == AF_INET6 ? 125 /* IPV6_BOUND_IF */ : 25 /* IP_BOUND_IF */
+            if setsockopt(fd, level, opt, &idx, socklen_t(MemoryLayout<UInt32>.size)) != 0 {
+                return .failure(.failed("bind to interface: \(String(cString: strerror(errno)))"))
+            }
+        }
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
 
         let rc = addr.withSockaddr { connect(fd, $0, addr.length) }
-        if rc == 0 { return .open }
-        if errno == ECONNREFUSED { return .refused }
-        guard errno == EINPROGRESS else { return .failed(String(cString: strerror(errno))) }
-
-        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-        let ready = poll(&pfd, 1, timeoutMs)
-        if ready == 0 { return .timeout }
-        if ready < 0 { return .failed("poll: \(String(cString: strerror(errno)))") }
-        var err: Int32 = 0
-        var len = socklen_t(MemoryLayout<Int32>.size)
-        getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len)
-        if err == 0 { return .open }
-        return err == ECONNREFUSED ? .refused : .failed(String(cString: strerror(err)))
+        if rc != 0 {
+            if errno == ECONNREFUSED { return .failure(.refused) }
+            guard errno == EINPROGRESS else { return .failure(.failed(String(cString: strerror(errno)))) }
+            var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            let ready = poll(&pfd, 1, timeoutMs)
+            if ready == 0 { return .failure(.timeout) }
+            if ready < 0 { return .failure(.failed("poll: \(String(cString: strerror(errno)))")) }
+            var err: Int32 = 0
+            var len = socklen_t(MemoryLayout<Int32>.size)
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len)
+            if err != 0 { return .failure(err == ECONNREFUSED ? .refused : .failed(String(cString: strerror(err)))) }
+        }
+        _ = fcntl(fd, F_SETFL, flags)   // back to blocking; idevice sets its own mode
+        keep = true
+        return .success(fd)
     }
 }
+
+extension DirectProbe.TCPResult: Error {}

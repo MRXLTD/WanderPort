@@ -5,3 +5,6 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include "idevice.h"
+
+// Declared again here in case cbindgen leaves out unix-only items (identical prototype, so harmless).
+IdeviceFfiError *idevice_from_fd(int32_t fd, const char *label, IdeviceHandle **idevice);

@@ -125,10 +125,15 @@ final class AppState: ObservableObject {
         connection = .connecting
         note("Connecting to \(host)…")
         defer { busyText = nil }
+
+        // Quick check first, so an unreachable address fails in seconds instead of hanging.
+        busyText = "Checking the VPN…"
+        guard let route = await findRoute() else { return }
+
         do {
             let r: DeviceLink.ConnectResult
             do {
-                r = try await link.connect(pairing: pairing, host: host,
+                r = try await link.connect(pairing: pairing, host: host, boundTo: route,
                                            image: StoredFile.image.load(),
                                            signature: StoredFile.signature.load())
             } catch LinkError.needsDeveloperImage where !DeveloperImage.isStored {
@@ -137,7 +142,7 @@ final class AppState: ObservableObject {
                 note("Developer image not mounted. Downloading it once (about 7 MB)…")
                 try await DeveloperImage.download()
                 busyText = "Mounting developer image…"
-                r = try await link.connect(pairing: pairing, host: host,
+                r = try await link.connect(pairing: pairing, host: host, boundTo: route,
                                            image: StoredFile.image.load(),
                                            signature: StoredFile.signature.load())
             }
@@ -148,6 +153,36 @@ final class AppState: ObservableObject {
             connection = .failed(msg)
             note("Connect failed: \(msg)")
         }
+    }
+
+    /// Returns how to reach the device: `.some(nil)` = normal routing works,
+    /// `.some(index)` = only when pinned to that VPN interface, `nil` = unreachable (state set to failed).
+    private func findRoute() async -> UInt32?? {
+        let direct = await DirectProbe.tcp(host, timeoutMs: 3000)
+        note("  \(host):62078 → \(direct)")
+        if direct == .open { return .some(nil) }
+
+        let vpns = DirectProbe.vpnInterfaces()
+        if vpns.isEmpty {
+            note("  No VPN interface is active.")
+            connection = .failed("No VPN is running. Open LocalDevVPN, tap Connect, then come back and tap Connect here.")
+            return nil
+        }
+        for v in vpns {
+            let r = await DirectProbe.tcp(host, timeoutMs: 3000, boundTo: v.index)
+            note("  via \(v.name) (\(v.address)) → \(r)")
+            if r == .open {
+                note("  iOS routes \(host) outside the VPN; pinning connections to \(v.name).")
+                return .some(v.index)
+            }
+        }
+        let list = vpns.map { "\($0.name) \($0.address)" }.joined(separator: ", ")
+        connection = .failed("""
+            \(host) doesn't answer, even through the VPN (\(list)). \
+            Check that LocalDevVPN says Connected and its Device IP is \(host). \
+            Then try LocalDevVPN Tunnel IP 10.7.0.2/30, then 10.7.0.0/32, reconnecting it each time.
+            """)
+        return nil
     }
 
     func disconnect() async {
