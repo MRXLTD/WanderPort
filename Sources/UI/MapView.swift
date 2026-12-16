@@ -11,7 +11,7 @@ struct MapView: UIViewRepresentable {
     func makeUIView(context: Context) -> MKMapView {
         let map = MKMapView()
         map.delegate = context.coordinator
-        map.showsCompass = true
+        map.showsCompass = false   // WanderPort's own compass button replaces it
         map.showsUserLocation = true
         map.pointOfInterestFilter = .excludingAll
         // Keep MapKit's compass/legal label clear of the top bar and bottom panel.
@@ -34,6 +34,7 @@ struct MapView: UIViewRepresentable {
         private var lastLine: [CLLocationCoordinate2D] = []
         private var lastAnnotationKey = ""
         private var lastInsets = UIEdgeInsets.zero
+        private var lastHeadingUp = false
         /// The point the map was last centred on (until the user moves the map by hand).
         private var focus: CLLocationCoordinate2D?
 
@@ -85,6 +86,23 @@ struct MapView: UIViewRepresentable {
             if let cmd = state.camera, cmd.id != lastCameraID {
                 lastCameraID = cmd.id
                 apply(cmd, to: map)
+            }
+
+            // Compass button (not while the navigation camera follows a route; it sets its own heading).
+            if !(state.isPlaying && state.following) {
+                let want = state.headingUp ? state.compassHeading : 0
+                var diff = abs(map.camera.heading - want).truncatingRemainder(dividingBy: 360)
+                if diff > 180 { diff = 360 - diff }
+                if state.headingUp != lastHeadingUp || diff > 2 {
+                    let switched = state.headingUp != lastHeadingUp
+                    lastHeadingUp = state.headingUp
+                    let cam = map.camera.copy() as! MKMapCamera
+                    cam.heading = want
+                    UIView.animate(withDuration: switched ? 0.4 : 0.2, delay: 0,
+                                   options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+                        map.camera = cam
+                    }
+                }
             }
         }
 

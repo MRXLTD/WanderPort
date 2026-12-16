@@ -28,6 +28,7 @@ struct ContentView: View {
                 HStack(alignment: .top, spacing: 8) {
                     if state.simulated != nil { simulationChip }
                     Spacer(minLength: 0)
+                    compassButton
                     locateButton
                 }
             }
@@ -155,6 +156,20 @@ struct ContentView: View {
         if state.linkLost { return "Connection lost · retrying" }
         if let r = state.redLight { return "Red light · \(r) s" }
         return state.isPlaying ? "Simulating route" : "Simulated location"
+    }
+
+    /// Compass button: north up, or the map turns with the phone.
+    private var compassButton: some View {
+        Button { state.headingUp.toggle() } label: {
+            Image(systemName: state.headingUp ? "location.north.line.fill" : "location.north.line")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(state.headingUp ? Color.wpBlue : Color.primary)
+                .rotationEffect(.degrees(state.headingUp ? -state.compassHeading : 0))
+                .animation(.easeOut(duration: 0.2), value: state.compassHeading)
+                .frame(width: 46, height: 46)
+                .background(.ultraThickMaterial, in: Circle())
+        }
+        .buttonStyle(.plain)
     }
 
     /// Locate button: centers on the simulated location while one is active, otherwise on the real GPS.

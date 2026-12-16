@@ -43,6 +43,11 @@ final class AppState: ObservableObject {
     /// The phone's last known real position, captured while no simulation was active.
     @Published var realLocation: CLLocationCoordinate2D? = LocationMemory.loadReal()
     @Published var camera: CameraCommand?
+    /// Compass button: false = north up, true = the map turns with the phone.
+    @Published var headingUp = false {
+        didSet { headingUp ? tracker.startHeading() : tracker.stopHeading() }
+    }
+    @Published var compassHeading: Double = 0
     /// How much of the map the top buttons and the bottom panel cover (screen points).
     @Published var mapInsets = UIEdgeInsets(top: 110, left: 0, bottom: 300, right: 0)
     @Published var following = false   // camera follows route playback
@@ -418,6 +423,7 @@ final class AppState: ObservableObject {
 
     func startLocationUpdates() {
         tracker.onUpdate = { [weak self] c in self?.deviceMoved(c) }
+        tracker.onHeading = { [weak self] h in self?.compassHeading = h }
         tracker.start()
         if !centeredOnLaunch, let c = realLocation ?? currentPosition {
             centeredOnLaunch = true

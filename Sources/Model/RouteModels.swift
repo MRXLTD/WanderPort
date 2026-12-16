@@ -95,6 +95,7 @@ enum LocationMemory {
 final class LocationTracker: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     var onUpdate: (@MainActor (CLLocationCoordinate2D) -> Void)?
+    var onHeading: (@MainActor (Double) -> Void)?
 
     override init() {
         super.init()
@@ -106,6 +107,15 @@ final class LocationTracker: NSObject, CLLocationManagerDelegate {
     func start() {
         if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
         manager.startUpdatingLocation()
+    }
+
+    /// Compass updates for the "phone facing" map.
+    func startHeading() { manager.headingFilter = 2; manager.startUpdatingHeading() }
+    func stopHeading() { manager.stopUpdatingHeading() }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        let h = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
+        Task { @MainActor in self.onHeading?(h) }
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
