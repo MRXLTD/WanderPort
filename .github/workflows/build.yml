@@ -9,12 +9,16 @@ on:
         description: "jkcoxson/idevice git ref (branch, tag or commit)"
         default: "master"
 
+concurrency:
+  group: build-ipa
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
     env:
       IDEVICE_REF: ${{ github.event.inputs.idevice_ref || 'master' }}
     steps:
