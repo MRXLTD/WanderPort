@@ -96,9 +96,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           touch cargo.log xcodebuild.log
-          grep -nE "^(error|warning: unused)|^ *--> |error\[|Undefined symbol|error:" cargo.log xcodebuild.log | head -300 > errors.txt || true
+          grep -hnE -A12 "^error|error\[|Undefined symbol|error:" cargo.log xcodebuild.log | head -400 > errors.txt || true
+          echo "Build of $(git rev-parse --short HEAD) failed." >> errors.txt
+          tail -c 200000 cargo.log > cargo-tail.log; echo "(end)" >> cargo-tail.log
+          FILES="errors.txt cargo-tail.log"; [ -s xcodebuild.log ] && FILES="$FILES xcodebuild.log"
           gh release delete ci-log -y --cleanup-tag || true
-          gh release create ci-log errors.txt cargo.log xcodebuild.log --prerelease --title "CI log (last failed build)" \
+          gh release create ci-log $FILES --prerelease --latest=false --title "CI log (last failed build)" \
             --notes "Build of $(git rev-parse --short HEAD) failed."
 
       - name: Publish "latest" release (direct .ipa link for Safari / SideStore)
