@@ -19,24 +19,26 @@ enum RouteMath {
 
     /// Turns a waypoint list into a dense path, following streets when a transport type is given.
     static func buildPath(waypoints: [CLLocationCoordinate2D],
-                          transport: MKDirectionsTransportType) async throws -> [CLLocationCoordinate2D] {
-        guard waypoints.count >= 2 else { return waypoints }
+                          transport: MKDirectionsTransportType) async throws -> (path: [CLLocationCoordinate2D], eta: Double?) {
+        guard waypoints.count >= 2 else { return (waypoints, nil) }
 
         var path: [CLLocationCoordinate2D] = []
+        var eta: Double? = 0
         for (a, b) in zip(waypoints, waypoints.dropFirst()) {
             let req = MKDirections.Request()
             req.source = MKMapItem(placemark: MKPlacemark(coordinate: a))
             req.destination = MKMapItem(placemark: MKPlacemark(coordinate: b))
             req.transportType = transport
             let resp = try await MKDirections(request: req).calculate()
-            guard let route = resp.routes.first else { path.append(contentsOf: [a, b]); continue }
+            guard let route = resp.routes.first else { path.append(contentsOf: [a, b]); eta = nil; continue }
+            eta = eta.map { $0 + route.expectedTravelTime }
             let poly = route.polyline
             var coords = [CLLocationCoordinate2D](repeating: .init(), count: poly.pointCount)
             poly.getCoordinates(&coords, range: NSRange(location: 0, length: poly.pointCount))
             if !path.isEmpty { coords = Array(coords.dropFirst()) }
             path.append(contentsOf: coords)
         }
-        return path
+        return (path, eta)
     }
 
     /// Compass bearing from a to b, in degrees (0 = north).

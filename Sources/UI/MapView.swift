@@ -15,7 +15,7 @@ struct MapView: UIViewRepresentable {
         map.showsUserLocation = true
         map.pointOfInterestFilter = .excludingAll
         // Keep MapKit's compass/legal label clear of the top bar and bottom panel.
-        map.layoutMargins = UIEdgeInsets(top: 92, left: 8, bottom: 8, right: 8)
+        map.layoutMargins = UIEdgeInsets(top: 112, left: 8, bottom: 8, right: 8)
         let lp = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.longPress(_:)))
         lp.minimumPressDuration = 0.4
         map.addGestureRecognizer(lp)

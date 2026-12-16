@@ -32,6 +32,8 @@ struct SavedRoute: Codable, Identifiable, Hashable {
     var to: RouteStop
     var style: RouteStyle
     var speedKmh: Double
+    var followLimits: Bool?    // nil in routes saved by older versions
+    var trafficLights: Bool?
 }
 
 enum RoutesStore {

@@ -23,23 +23,26 @@ struct ContentView: View {
         ZStack(alignment: .top) {
             MapView(state: state).ignoresSafeArea()
 
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
                 topBar
-                if state.simulated != nil { simulationChip }
+                HStack(alignment: .top, spacing: 8) {
+                    if state.simulated != nil { simulationChip }
+                    Spacer(minLength: 0)
+                    locateButton
+                }
             }
             .padding(.horizontal, 10)
             .padding(.top, 4)
 
             if let t = state.toast {
                 Text(t)
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14).padding(.vertical, 9)
                     .background(.ultraThickMaterial, in: Capsule())
-                    .padding(.top, 92)
+                    .padding(.top, 116)
                     .transition(.opacity)
             }
         }
-        .overlay(alignment: .bottomTrailing) { locateButton.padding(.trailing, 12).padding(.bottom, 10) }
         .safeAreaInset(edge: .bottom) {
             ControlPanel(search: { sheet = .search($0) })
                 .padding(.horizontal, 8)
@@ -74,11 +77,11 @@ struct ContentView: View {
     private var topBar: some View {
         HStack(spacing: 8) {
             Button { sheet = .setup } label: {
-                HStack(spacing: 6) {
-                    Circle().fill(statusColor).frame(width: 9, height: 9)
-                    Text(statusText).font(.footnote.weight(.medium)).lineLimit(1)
+                HStack(spacing: 8) {
+                    Circle().fill(statusColor).frame(width: 11, height: 11)
+                    Text(statusText).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
                 }
-                .padding(.horizontal, 10).frame(height: 36)
+                .padding(.horizontal, 14).frame(height: 46)
                 .background(.ultraThickMaterial, in: Capsule())
             }
             .buttonStyle(.plain)
@@ -93,45 +96,49 @@ struct ContentView: View {
 
     /// Shown while a simulated location is active; Stop restores the real GPS.
     private var simulationChip: some View {
-        HStack(spacing: 8) {
-            Image(systemName: state.isPlaying ? "location.north.line.fill" : "mappin.and.ellipse")
-                .foregroundStyle(Color.wpBlue)
-            Text(state.linkLost ? "Connection lost · retrying" : state.isPlaying ? "Simulating route" : "Simulated location")
-                .font(.footnote.weight(.medium))
+        HStack(spacing: 10) {
+            Image(systemName: state.redLight != nil ? "light.beacon.max.fill"
+                  : state.isPlaying ? "location.north.line.fill" : "mappin.and.ellipse")
+                .foregroundStyle(state.redLight != nil ? Color.red : Color.wpBlue)
+            Text(chipText)
+                .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
             Button {
                 Task { await state.resetLocation() }
             } label: {
-                Text("Stop").font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 10).padding(.vertical, 4)
+                Text("Stop").font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14).frame(height: 34)
                     .background(Color.red.opacity(0.85), in: Capsule())
                     .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
         }
-        .padding(.leading, 12).padding(.trailing, 5).frame(height: 34)
+        .padding(.leading, 14).padding(.trailing, 6).frame(height: 46)
         .background(.ultraThickMaterial, in: Capsule())
-        .frame(maxWidth: .infinity, alignment: .leading)
         .transition(.opacity)
     }
 
-    /// Locate button: back to the real location; during a route, follow / unlock the map.
+    private var chipText: String {
+        if state.linkLost { return "Connection lost · retrying" }
+        if let r = state.redLight { return "Red light · \(r) s" }
+        return state.isPlaying ? "Simulating route" : "Simulated location"
+    }
+
+    /// Locate button: centers on the simulated location while one is active, otherwise on the real GPS.
     private var locateButton: some View {
         Button { state.locate() } label: {
-            Image(systemName: state.isPlaying ? (state.following ? "location.north.line.fill" : "location.north.line")
-                                               : (state.simulated == nil ? "location" : "location.fill"))
-                .font(.system(size: 18, weight: .semibold))
+            Image(systemName: state.following ? "location.fill" : "location")
+                .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(Color.wpBlue)
-                .frame(width: 44, height: 44)
+                .frame(width: 46, height: 46)
                 .background(.ultraThickMaterial, in: Circle())
-                .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
         }
         .buttonStyle(.plain)
     }
 
     private func roundButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 15, weight: .semibold))
-                .frame(width: 36, height: 36)
+            Image(systemName: icon).font(.system(size: 19, weight: .semibold))
+                .frame(width: 46, height: 46)
                 .background(.ultraThickMaterial, in: Circle())
         }
         .buttonStyle(.plain)

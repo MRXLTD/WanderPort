@@ -52,7 +52,7 @@ final class AppState: ObservableObject {
     @Published var routeFrom: RouteStop? { didSet { path = [] } }   // nil = current location
     @Published var routeVia: [RouteStop] = [] { didSet { path = [] } }
     @Published var routeTo: RouteStop? { didSet { path = [] } }
-    @Published var path: [CLLocationCoordinate2D] = []
+    @Published var path: [CLLocationCoordinate2D] = [] { didSet { if path.isEmpty { routeETA = nil } } }
     @Published var routeStyle: RouteStyle = RouteStyle(rawValue: UserDefaults.standard.string(forKey: "routeStyle") ?? "") ?? .drive {
         didSet {
             UserDefaults.standard.set(routeStyle.rawValue, forKey: "routeStyle")
@@ -62,6 +62,18 @@ final class AppState: ObservableObject {
     @Published var speedKmh = UserDefaults.standard.object(forKey: "speedKmh") as? Double ?? RouteStyle.drive.defaultSpeed {
         didSet { UserDefaults.standard.set(speedKmh, forKey: "speedKmh") }
     }
+    /// Driving: follow posted speed limits instead of the set speed.
+    @Published var followLimits = UserDefaults.standard.bool(forKey: "followLimits") {
+        didSet { UserDefaults.standard.set(followLimits, forKey: "followLimits") }
+    }
+    /// Driving: wait at some traffic lights along the way.
+    @Published var trafficLights = UserDefaults.standard.bool(forKey: "trafficLights") {
+        didSet { UserDefaults.standard.set(trafficLights, forKey: "trafficLights") }
+    }
+    @Published var routeETA: Double?      // Apple's driving/walking time estimate for the built route
+    @Published var secondsLeft: Double = 0
+    @Published var redLight: Int?         // seconds left waiting at a red light
+    @Published var preparing = false      // loading road data before playback
     @Published var isBuilding = false
     @Published var isPlaying = false
     @Published var isPaused = false
@@ -322,19 +334,17 @@ final class AppState: ObservableObject {
         camera = CameraCommand(center: c, distance: distance, duration: duration)
     }
 
-    /// The map's locate button. During a route it switches between following the route and
-    /// leaving the map where it is (playback continues either way). Otherwise it brings the phone
-    /// back to its real location: it stops any simulation and centers on the real GPS fix.
+    /// The locate button: shows where the phone is, the simulated location while one is active
+    /// (during a route it also turns "follow" back on), otherwise the real GPS position.
     func locate() {
         if isPlaying {
-            following.toggle()
-            if following, let s = simulated { followCamera(at: s, heading: nil, duration: 0.5) }
-            flash(following ? "Following route" : "Map unlocked")
+            following = true
+            if let s = simulated { followCamera(at: s, heading: nil, duration: 0.5) }
             return
         }
         following = false
-        if simulated != nil {
-            Task { await resetLocation() }   // recenters once iOS reports the real location
+        if let s = simulated {
+            show(s)
         } else if let d = deviceLocation ?? realLocation {
             show(d)
         } else {
@@ -386,7 +396,7 @@ final class AppState: ObservableObject {
         isBuilding = true
         defer { isBuilding = false }
         do {
-            path = try await RouteMath.buildPath(waypoints: pts, transport: routeStyle.transport)
+            (path, routeETA) = try await RouteMath.buildPath(waypoints: pts, transport: routeStyle.transport)
             note("Route built: \(path.count) points, \(Int(routeLength)) m.")
         } catch {
             path = pts
@@ -418,48 +428,81 @@ final class AppState: ObservableObject {
         playTask?.cancel(); playTask = nil
         isPlaying = false; isPaused = false
         following = false
+        redLight = nil; preparing = false
         updateKeeper()
     }
 
-    /// Travels the path at the chosen speed, by the clock: each update (about once a second) moves
-    /// the position by speed × the real time elapsed, so slow updates don't slow the route down and
-    /// segment ends don't lose distance. Time spent paused or waiting for the link doesn't count.
+    /// Travels the path by the clock: each update (about once a second) moves the position by the
+    /// current speed × the real time elapsed. Speeds come from the drive profile (set speed or speed
+    /// limits, with gradual acceleration and braking). Time paused, offline or at red lights adds up
+    /// separately and never makes the car jump.
     private func runRoute(_ route: [CLLocationCoordinate2D]) async {
-        var cumulative: [Double] = [0]
-        for (a, b) in zip(route, route.dropFirst()) { cumulative.append(cumulative.last! + RouteMath.distance(a, b)) }
-        let total = max(cumulative.last!, 1)
+        let drive = routeStyle == .drive
+        if drive && (followLimits || trafficLights) { preparing = true; flash("Loading road data…") }
+        let fallback = routeETA.flatMap { eta in eta > 0 ? RouteMath.length(route) / eta * 3.6 : nil }
+        let profile = await DriveProfileBuilder.make(route: route, drive: drive, fixedKmh: speedKmh,
+                                                     limits: drive && followLimits, lights: drive && trafficLights,
+                                                     fallbackKmh: fallback, log: { [weak self] in self?.note($0) })
+        preparing = false
+        if Task.isCancelled { return }
+        let total = max(profile.total, 1)
         routeTotal = total
         travelled = 0
-        var seg = 0
+        var nextStop = 0
         var last = Date()
+
+        func timeLeft() -> Double {
+            profile.drivingSecondsLeft(from: travelled, currentKmh: speedKmh)
+                + profile.stops.dropFirst(nextStop).reduce(0) { $0 + $1.seconds } + Double(redLight ?? 0)
+        }
+
         while travelled < total {
             if Task.isCancelled { return }
             if isPaused {
                 while isPaused { try? await Task.sleep(nanoseconds: 250_000_000); if Task.isCancelled { return } }
                 last = Date()
             }
-            while seg < route.count - 2 && cumulative[seg + 1] <= travelled { seg += 1 }
-            let a = route[seg], b = route[seg + 1]
-            let len = cumulative[seg + 1] - cumulative[seg]
-            let c = RouteMath.interpolate(a, b, len > 0 ? (travelled - cumulative[seg]) / len : 1)
-            let ok = await send(c)
-            if !ok {
+            let (c, heading) = profile.position(at: travelled)
+            if !(await send(c)) {
                 guard await waitForLink(c) else { return }
                 last = Date()
             }
-            if following { followCamera(at: c, heading: RouteMath.bearing(a, b), duration: 1) }
+            if following { followCamera(at: c, heading: heading, duration: 1) }
             progress = min(travelled / total, 1)
+            secondsLeft = timeLeft()
+
+            // At a red light: wait, then pull away.
+            if nextStop < profile.stops.count, travelled >= profile.stops[nextStop].at - 0.5 {
+                var wait = Int(profile.stops[nextStop].seconds)
+                nextStop += 1
+                while wait > 0 {
+                    redLight = wait
+                    secondsLeft = timeLeft()
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if Task.isCancelled { redLight = nil; return }
+                    if !isPaused { wait -= 1 }
+                }
+                redLight = nil
+                last = Date()
+                continue
+            }
+
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             let now = Date()
             let dt = min(now.timeIntervalSince(last), 5)   // cap: after the app was suspended, don't leap
             last = now
-            if !isPaused { travelled = min(travelled + max(speedKmh, 0.5) / 3.6 * dt, total) }
+            guard !isPaused else { continue }
+            let v = max(profile.speed(at: travelled, currentKmh: speedKmh), 1.0)
+            var next = travelled + v * dt
+            if nextStop < profile.stops.count { next = min(next, profile.stops[nextStop].at) }
+            travelled = min(next, total)
         }
-        if let end = route.last {
+        if let end = profile.points.last {
             if !(await send(end)) { guard await waitForLink(end) else { return } }
         }
         travelled = total
         progress = 1
+        secondsLeft = 0
 
         isPlaying = false; isPaused = false
         following = false
@@ -510,7 +553,8 @@ final class AppState: ObservableObject {
     func saveRoute(_ name: String) {
         guard let to = routeTo else { return }
         let r = SavedRoute(name: name.isEmpty ? defaultRouteName : name, from: routeFrom, via: routeVia,
-                           to: to, style: routeStyle, speedKmh: speedKmh)
+                           to: to, style: routeStyle, speedKmh: speedKmh,
+                           followLimits: followLimits, trafficLights: trafficLights)
         routes.insert(r, at: 0)
         RoutesStore.save(routes)
         flash("Route saved")
@@ -527,6 +571,8 @@ final class AppState: ObservableObject {
         mode = .route
         routeStyle = r.style
         speedKmh = r.speedKmh
+        if let f = r.followLimits { followLimits = f }
+        if let t = r.trafficLights { trafficLights = t }
         routeFrom = r.from
         routeVia = r.via
         routeTo = r.to
