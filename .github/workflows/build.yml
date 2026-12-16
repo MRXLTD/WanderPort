@@ -1,0 +1,90 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      idevice_ref:
+        description: "jkcoxson/idevice git ref (branch, tag or commit)"
+        default: "master"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    env:
+      IDEVICE_REF: ${{ github.event.inputs.idevice_ref || 'master' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Fetch idevice
+        run: |
+          git clone https://github.com/jkcoxson/idevice.git idevice-src
+          cd idevice-src
+          git checkout "$IDEVICE_REF" || git checkout main
+          echo "idevice commit: $(git rev-parse HEAD)" | tee ../idevice-commit.txt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: idevice-src -> target
+
+      - name: Build idevice FFI static library (iOS arm64)
+        working-directory: idevice-src/ffi
+        run: |
+          export IPHONEOS_DEPLOYMENT_TARGET=16.0
+          export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(xcrun --sdk iphoneos --show-sdk-path)"
+          cargo build --release --target aarch64-apple-ios
+          LIB=$(find .. -path '*aarch64-apple-ios/release/libidevice_ffi.a' | head -n1)
+          HDR=idevice.h; [ -f "$HDR" ] || HDR=../cpp/include/idevice.h
+          echo "lib: $LIB  header: $HDR"
+          mkdir -p "$GITHUB_WORKSPACE/Vendor/lib" "$GITHUB_WORKSPACE/Vendor/include"
+          cp "$LIB" "$GITHUB_WORKSPACE/Vendor/lib/"
+          cp "$HDR" "$GITHUB_WORKSPACE/Vendor/include/idevice.h"
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build app (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -project WanderPort.xcodeproj -scheme WanderPort \
+            -sdk iphoneos -configuration Release -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tee xcodebuild.log | grep -E "error:|warning: .*WanderPort|BUILD" || true
+          test -d build/Build/Products/Release-iphoneos/WanderPort.app
+
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/WanderPort.app Payload/
+          zip -qry WanderPort.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WanderPort-ipa
+          path: WanderPort.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs
+          path: |
+            xcodebuild.log
+            idevice-commit.txt
+
+      - name: Publish "latest" release (direct .ipa link for Safari / SideStore)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest -y --cleanup-tag || true
+          gh release create latest WanderPort.ipa --title "WanderPort (latest build)" \
+            --notes "Unsigned build of $(git rev-parse --short HEAD). $(cat idevice-commit.txt). Install with SideStore."
