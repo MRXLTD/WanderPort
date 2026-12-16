@@ -112,7 +112,7 @@ struct ContentView: View {
                         .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
-            } else {
+            } else if !state.isPlaying {   // during a route, the panel's Pause/Stop control it
                 Button {
                     Task { await state.resetLocation() }
                 } label: {
@@ -124,7 +124,7 @@ struct ContentView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.leading, 14).padding(.trailing, 6).frame(height: 46)
+        .padding(.leading, 14).padding(.trailing, state.isPlaying && state.redLight == nil ? 14 : 6).frame(height: 46)
         .background(.ultraThickMaterial, in: Capsule())
         .transition(.opacity)
     }
