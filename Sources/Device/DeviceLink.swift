@@ -83,9 +83,24 @@ final class DeviceLink: @unchecked Sendable {
                 throw LinkError.unsupportedVersion(version)
             }
 
-            let already = try ensureDeveloperImage(image: image, signature: signature)
-            simulator = try openSimulator()
-            return ConnectResult(iosVersion: version, imageWasAlreadyMounted: already)
+            // If the location service starts, the developer image is already mounted
+            // (e.g. mounted earlier from a PC): don't touch the image mounter at all.
+            if let sim = try? openSimulator() {
+                simulator = sim
+                return ConnectResult(iosVersion: version, imageWasAlreadyMounted: true)
+            }
+            do {
+                let already = try ensureDeveloperImage(image: image, signature: signature)
+                simulator = try openSimulator()
+                return ConnectResult(iosVersion: version, imageWasAlreadyMounted: already)
+            } catch {
+                // A mount attempt can fail even though an image ended up mounted; check once more.
+                if let sim = try? openSimulator() {
+                    simulator = sim
+                    return ConnectResult(iosVersion: version, imageWasAlreadyMounted: true)
+                }
+                throw error
+            }
         }
     }
 
