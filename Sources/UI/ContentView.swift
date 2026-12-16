@@ -122,9 +122,15 @@ struct ContentView: View {
     /// Shown while a simulated location is active; Stop restores the real GPS.
     private var simulationChip: some View {
         HStack(spacing: 10) {
-            Image(systemName: state.redLight != nil ? "light.beacon.max.fill"
-                  : state.isPlaying ? "location.north.line.fill" : "mappin.and.ellipse")
-                .foregroundStyle(state.redLight != nil ? Color.red : Color.wpBlue)
+            if state.isPlaying && state.redLight == nil {
+                // A car (or walker) gently bobbing while the route plays; still when paused.
+                BobbingIcon(systemName: state.routeStyle == .walk ? "figure.walk" : "car.fill",
+                            moving: !state.isPaused && !state.linkLost)
+                    .foregroundStyle(Color.wpBlue)
+            } else {
+                Image(systemName: state.redLight != nil ? "light.beacon.max.fill" : "mappin.and.ellipse")
+                    .foregroundStyle(state.redLight != nil ? Color.red : Color.wpBlue)
+            }
             Text(chipText)
                 .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
             if state.redLight != nil {
@@ -256,6 +262,21 @@ struct CompassRose: View {
                 p.closeSubpath()
             }
             return p
+        }
+    }
+}
+
+
+/// An icon that bobs up and down a little, like a car on the road.
+struct BobbingIcon: View {
+    let systemName: String
+    let moving: Bool
+
+    var body: some View {
+        TimelineView(.animation(paused: !moving)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            Image(systemName: systemName)
+                .offset(y: moving ? CGFloat(sin(t * 2 * .pi * 1.6)) * 1.6 : 0)
         }
     }
 }
