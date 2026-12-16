@@ -26,7 +26,7 @@ iOS apps must be compiled on macOS, so a free GitHub Actions macOS runner does i
 1. Install the `.ipa` with **SideStore** or with a sideloader on a PC (iLoader, Sideloadly). Free Apple ID signing works because WanderPort needs no special entitlements. Re-sign every 7 days.
 2. Make sure **Developer Mode** is on (Settings → Privacy & Security).
 3. Open WanderPort → **Setup** (gear icon). It has three steps:
-   1. **Turn on LocalDevVPN** (tap Connect in LocalDevVPN).
+   1. **Turn on LocalDevVPN** (tap Connect in LocalDevVPN). On iOS 16, set LocalDevVPN's **Tunnel IP** to `10.7.1.1/32` and **Device IP** to `10.7.0.0/24` first. With Device IP `10.7.0.1/32`, iOS routes `10.7.0.1` out over Wi‑Fi (it's treated as the VPN server address), and nothing answers.
    2. **Add your pairing file**: the `.mobiledevicepairing` / `.plist` SideStore uses. Tap *Choose pairing file*, or open the file in WanderPort from Files, Mail or AirDrop, or drop it into *Files → On My iPhone → WanderPort*.
    3. **Connect.** The status pill turns green and shows your iOS version.
 
@@ -42,8 +42,9 @@ The device address (`10.7.0.1`) and the log are under *Advanced* in Setup.
 
 | Symptom | Fix |
 |---|---|
-| “Create device connection failed” / timeouts | LocalDevVPN is off, or the device address under *Advanced* isn't `10.7.0.1`. On iOS 16 with LocalDevVPN 1.3, also try Tunnel IP `10.7.0.2/30` or `10.7.0.0/32` in LocalDevVPN's settings. |
+| “Create device connection failed” / timeouts | LocalDevVPN is off, or the device address under *Advanced* isn't `10.7.0.1`. On iOS 16, use LocalDevVPN Tunnel IP `10.7.1.1/32` and Device IP `10.7.0.0/24`. |
 | “Start lockdown session failed” | The pairing file belongs to another device or was invalidated (iOS update, “Reset Location & Privacy”). Make a new one. |
 | “Developer image is not mounted and could not be downloaded” | The first connect needs internet to fetch the image once. Connect to Wi‑Fi and tap Connect again. |
 | “Start location service failed” | Developer Mode is off, or the DDI didn't mount. Check the log in Setup. |
+| Connected, teleport “works”, but other apps keep the real location | Over a network connection iOS kills services unless the client answers the heartbeat service; WanderPort does this while connected. Reconnect in Setup. |
 | Location “sticks” after uninstalling | Reinstall and tap **Real GPS**, or reboot the phone. |
