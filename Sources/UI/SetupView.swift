@@ -84,6 +84,9 @@ struct SetupView: View {
                 }
             }
             .modifier(TwoFactorPrompt(signing: state.signing))
+            .safeAreaInset(edge: .bottom) {
+                Text(Self.versionText).font(.caption2).foregroundStyle(.secondary).padding(.bottom, 4)
+            }
             .navigationTitle("Setup")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -92,6 +95,14 @@ struct SetupView: View {
             }
         }
     }
+
+    static let versionText: String = {
+        let i = Bundle.main.infoDictionary ?? [:]
+        let v = i["CFBundleShortVersionString"] as? String ?? "?"
+        let b = i["CFBundleVersion"] as? String ?? "?"
+        let c = (i["WPCommit"] as? String).flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
+        return "WanderPort \(v) (build \(b)\(c))"
+    }()
 
     private var hasPairing: Bool {
         let _ = state.filesVersion // refresh after import

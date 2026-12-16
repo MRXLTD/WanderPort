@@ -3,6 +3,7 @@ name: Build IPA
 on:
   push:
     branches: [main]
+    paths-ignore: [.github/workflows/runner-probe.yml]
   workflow_dispatch:
     inputs:
       idevice_ref:
@@ -65,6 +66,7 @@ jobs:
           xcodebuild -project WanderPort.xcodeproj -scheme WanderPort \
             -sdk iphoneos -configuration Release -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} WP_COMMIT=$(git rev-parse --short HEAD) \
             build | tee xcodebuild.log | grep -E "error:|warning: .*WanderPort|BUILD|Undefined symbol" || true
           test -d build/Build/Products/Release-iphoneos/WanderPort.app
 
@@ -103,6 +105,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          VERSION=$(grep -m1 'MARKETING_VERSION' project.yml | sed -E 's/.*"([^"]+)".*/\1/')
+          NAME="WanderPort $VERSION (build ${{ github.run_number }})"
+          NOTES="Unsigned build of $(git rev-parse --short HEAD): $(git log -1 --format=%s). $(cat idevice-commit.txt). Install with iLoader."
+          # Fixed link for the newest build…
           gh release delete latest -y --cleanup-tag || true
-          gh release create latest WanderPort.ipa --title "WanderPort (latest build)" \
-            --notes "Unsigned build of $(git rev-parse --short HEAD). $(cat idevice-commit.txt). Install with SideStore."
+          gh release create latest WanderPort.ipa --title "$NAME" --notes "$NOTES"
+          # …and a permanent release per build, to go back to an older one if needed.
+          gh release create "v$VERSION-build${{ github.run_number }}" WanderPort.ipa --title "$NAME" --notes "$NOTES" --latest=false
