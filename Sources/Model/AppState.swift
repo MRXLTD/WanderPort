@@ -463,9 +463,9 @@ final class AppState: ObservableObject {
         }
         following = false
         if let s = simulated {
-            show(s)
+            show(s, distance: 250)
         } else if let d = deviceLocation ?? realLocation {
-            show(d)
+            show(d, distance: 250)
         } else {
             flash("Waiting for your location…")
         }
