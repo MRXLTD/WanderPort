@@ -341,21 +341,47 @@ final class AppState: ObservableObject {
         updateDrift()
     }
 
-    /// A slow random wander within about 6 m of the pin, pulled back towards it, with an
-    /// occasional bigger jump, which is how a stationary phone's GPS usually behaves.
+    /// Mostly stays exactly on the pin. Every few minutes, at random, the fix wanders off a few
+    /// metres for a short while and settles back, the way a phone lying still occasionally does.
     private func runDrift(around c: CLLocationCoordinate2D) async {
-        var east = 0.0, north = 0.0
-        while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: UInt64(Double.random(in: 1.0...2.5) * 1_000_000_000))
-            if Task.isCancelled || isPlaying { return }
-            east += -0.2 * east + Double.random(in: -1.3...1.3)
-            north += -0.2 * north + Double.random(in: -1.3...1.3)
-            if Double.random(in: 0..<1) < 0.04 { east += Double.random(in: -4...4); north += Double.random(in: -4...4) }
-            let r = (east * east + north * north).squareRoot()
-            if r > 8 { east *= 8 / r; north *= 8 / r }
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+        func send(_ east: Double, _ north: Double) async {
             let lat = c.latitude + north / 111_320
             let lon = c.longitude + east / (111_320 * cos(c.latitude * .pi / 180))
             try? await link.setLocation(latitude: lat, longitude: lon)
+        }
+        while !Task.isCancelled {
+            await sleep(Double.random(in: 45...240))            // steady on the pin
+            if Task.isCancelled || isPlaying { return }
+
+            // One episode: drift out, wobble a little, come back.
+            let angle = Double.random(in: 0..<(2 * .pi))
+            let dist = Double.random(in: 3...12)
+            let outSteps = Int.random(in: 4...10), holdSteps = Int.random(in: 3...15), backSteps = Int.random(in: 4...10)
+            var east = 0.0, north = 0.0
+            for i in 1...outSteps {
+                let t = Double(i) / Double(outSteps)
+                let ease = t * t * (3 - 2 * t)
+                east = cos(angle) * dist * ease + Double.random(in: -0.6...0.6)
+                north = sin(angle) * dist * ease + Double.random(in: -0.6...0.6)
+                await send(east, north); await sleep(Double.random(in: 1.2...2.0))
+                if Task.isCancelled { return }
+            }
+            let (e0, n0) = (east, north)
+            for _ in 0..<holdSteps {
+                east = e0 + Double.random(in: -1.2...1.2)
+                north = n0 + Double.random(in: -1.2...1.2)
+                await send(east, north); await sleep(Double.random(in: 1.2...2.0))
+                if Task.isCancelled { return }
+            }
+            let (e1, n1) = (east, north)
+            for i in 1...backSteps {
+                let t = Double(i) / Double(backSteps)
+                let ease = t * t * (3 - 2 * t)
+                await send(e1 * (1 - ease), n1 * (1 - ease)); await sleep(Double.random(in: 1.2...2.0))
+                if Task.isCancelled { return }
+            }
+            await send(0, 0)                                    // exactly back on the pin
         }
     }
 
