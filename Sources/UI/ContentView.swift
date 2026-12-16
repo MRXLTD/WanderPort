@@ -104,15 +104,25 @@ struct ContentView: View {
                 .foregroundStyle(state.redLight != nil ? Color.red : Color.wpBlue)
             Text(chipText)
                 .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
-            Button {
-                Task { await state.resetLocation() }
-            } label: {
-                Text("Stop").font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 14).frame(height: 34)
-                    .background(Color.red.opacity(0.85), in: Capsule())
-                    .foregroundStyle(.white)
+            if state.redLight != nil {
+                Button { state.skipRedLight() } label: {
+                    Text("Skip").font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14).frame(height: 34)
+                        .background(Color.green.opacity(0.9), in: Capsule())
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    Task { await state.resetLocation() }
+                } label: {
+                    Text("Stop").font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14).frame(height: 34)
+                        .background(Color.red.opacity(0.85), in: Capsule())
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .padding(.leading, 14).padding(.trailing, 6).frame(height: 46)
         .background(.ultraThickMaterial, in: Capsule())

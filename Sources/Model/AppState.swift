@@ -73,6 +73,8 @@ final class AppState: ObservableObject {
     @Published var routeETA: Double?      // Apple's driving/walking time estimate for the built route
     @Published var secondsLeft: Double = 0
     @Published var redLight: Int?         // seconds left waiting at a red light
+    @Published var currentKmh: Double = 0 // speed of the simulated car/walker right now
+    private var skipLight = false
     @Published var preparing = false      // loading road data before playback
     @Published var isBuilding = false
     @Published var isPlaying = false
@@ -451,13 +453,16 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// The green Skip button on the red-light chip: pull away now.
+    func skipRedLight() { skipLight = true; redLight = nil }
+
     func pauseRoute() { if isPlaying { isPaused.toggle() } }
 
     func stopRoute() {
         playTask?.cancel(); playTask = nil
         isPlaying = false; isPaused = false
         following = false
-        redLight = nil; preparing = false
+        redLight = nil; preparing = false; currentKmh = 0
         updateKeeper()
     }
 
@@ -504,7 +509,9 @@ final class AppState: ObservableObject {
             if nextStop < profile.stops.count, travelled >= profile.stops[nextStop].at - 0.5 {
                 var wait = Int(profile.stops[nextStop].seconds)
                 nextStop += 1
-                while wait > 0 {
+                skipLight = false
+                currentKmh = 0
+                while wait > 0 && !skipLight {
                     redLight = wait
                     secondsLeft = timeLeft()
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -522,6 +529,7 @@ final class AppState: ObservableObject {
             last = now
             guard !isPaused else { continue }
             let v = max(profile.speed(at: travelled, currentKmh: speedKmh), 1.0)
+            currentKmh = v * 3.6
             var next = travelled + v * dt
             if nextStop < profile.stops.count { next = min(next, profile.stops[nextStop].at) }
             travelled = min(next, total)

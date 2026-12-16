@@ -188,7 +188,8 @@ struct ControlPanel: View {
             let secs = state.secondsLeft
             let arrive = Date().addingTimeInterval(secs).formatted(date: .omitted, time: .shortened)
             let dist = left < 1000 ? "\(Int(left)) m" : String(format: "%.1f km", left / 1000)
-            return "\(dist) left · \(Self.duration(secs)) · arrive \(arrive)"
+            let speed = state.isPaused || state.linkLost ? 0 : Int(state.currentKmh.rounded())
+            return "\(dist) left · \(Self.duration(secs)) · \(speed) km/h · arrive \(arrive)"
         }
         guard state.routeTo != nil else { return "Pick a destination, or long‑press the map" }
         let km = state.routeLength / 1000
