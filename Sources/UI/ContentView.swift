@@ -96,7 +96,7 @@ struct ContentView: View {
         HStack(spacing: 8) {
             Image(systemName: state.isPlaying ? "location.north.line.fill" : "mappin.and.ellipse")
                 .foregroundStyle(Color.wpBlue)
-            Text(state.isPlaying ? "Simulating route" : "Simulated location")
+            Text(state.linkLost ? "Connection lost · retrying" : state.isPlaying ? "Simulating route" : "Simulated location")
                 .font(.footnote.weight(.medium))
             Button {
                 Task { await state.resetLocation() }
