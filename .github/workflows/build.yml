@@ -13,6 +13,37 @@ permissions:
   contents: write
 
 jobs:
+  peer-test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile loopback peer test
+        run: swiftc -O Sources/Tunnel/*.swift Tests/PeerE2E/main.swift -o peer-test
+
+      - name: Crypto vectors + in-process handshake
+        run: ./peer-test selftest
+
+      - name: End-to-end through the official wireguard-go client
+        run: |
+          brew install wireguard-tools wireguard-go
+          ./peer-test serve "$PWD/wgtest.conf" 90 > peer.log 2>&1 &
+          sleep 3
+          sed 's/PrivateKey = .*/PrivateKey = (hidden)/' wgtest.conf
+          sudo env PATH="$PATH" wg-quick up "$PWD/wgtest.conf"
+          python3 -m http.server 8765 --bind 0.0.0.0 > http.log 2>&1 &
+          sleep 2
+          ok=0
+          for i in 1 2 3 4; do
+            if curl -sS --max-time 10 -o page.html http://10.7.0.1:8765/; then ok=1; break; fi
+            sleep 3
+          done
+          sudo env PATH="$PATH" wg show || true
+          tail -n 3 peer.log
+          sudo env PATH="$PATH" wg-quick down "$PWD/wgtest.conf" || true
+          test "$ok" = 1 && grep -q "Directory listing" page.html
+          echo "E2E PASSED: TCP to 10.7.0.1 was mirrored back to this machine"
+
   build:
     runs-on: macos-15
     env:
