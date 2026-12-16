@@ -54,6 +54,64 @@ final class DeviceLink: @unchecked Sendable {
         idevice_set_global_timeout(8) // never hang forever on an unreachable address
     }
 
+    // MARK: Heartbeat
+    // Over a network connection (the VPN), iOS kills every service a client opens unless that
+    // client also answers the com.apple.mobile.heartbeat "Marco" pings with "Polo".
+    // USB connections don't need it; without it the location service is reset at once.
+
+    private let hbLock = NSLock()
+    private var hbGeneration = 0       // guarded by hbLock; 0 = stopped
+    private var hbAliveGeneration = 0  // guarded by hbLock
+
+    private var heartbeatAlive: Bool {
+        hbLock.lock(); defer { hbLock.unlock() }
+        return hbGeneration != 0 && hbAliveGeneration == hbGeneration
+    }
+
+    /// Queue only. Opens the heartbeat service and answers it on a dedicated thread.
+    private func startHeartbeat() throws {
+        stopHeartbeat()
+        var hb: OpaquePointer?
+        if boundIf != nil {
+            let dev = try boundService("com.apple.mobile.heartbeat")
+            try check(heartbeat_new(dev, &hb), "Start heartbeat")
+        } else {
+            guard let provider else { throw LinkError.notConnected }
+            try check(heartbeat_connect(provider, &hb), "Start heartbeat")
+        }
+        guard let hb else { throw LinkError.notConnected }
+
+        hbLock.lock()
+        hbGeneration += 1
+        let gen = hbGeneration
+        hbAliveGeneration = gen
+        hbLock.unlock()
+
+        let thread = Thread { [weak self] in
+            var interval: UInt64 = 15
+            while let self {
+                self.hbLock.lock(); let current = self.hbGeneration; self.hbLock.unlock()
+                guard current == gen else { break }
+                var next: UInt64 = 0
+                if let err = heartbeat_get_marco(hb, interval + 10, &next) { idevice_error_free(err); break }
+                interval = next > 0 ? next : 15
+                if let err = heartbeat_send_polo(hb) { idevice_error_free(err); break }
+            }
+            heartbeat_client_free(hb)
+            if let self {
+                self.hbLock.lock()
+                if self.hbAliveGeneration == gen { self.hbAliveGeneration = 0 }
+                self.hbLock.unlock()
+            }
+        }
+        thread.name = "wanderport.heartbeat"
+        thread.start()
+    }
+
+    private func stopHeartbeat() {
+        hbLock.lock(); hbGeneration = 0; hbLock.unlock()   // the thread exits after its next ping
+    }
+
     struct ConnectResult {
         let iosVersion: String
         let imageWasAlreadyMounted: Bool
@@ -79,6 +137,7 @@ final class DeviceLink: @unchecked Sendable {
             if boundIf == nil { provider = try makeProvider() }
 
             let version = try readProductVersion()
+            try startHeartbeat()
             if let major = Int(version.split(separator: ".").first ?? ""), major >= 17 {
                 throw LinkError.unsupportedVersion(version)
             }
@@ -149,6 +208,7 @@ final class DeviceLink: @unchecked Sendable {
         if let s = simulator { lockdown_location_simulation_free(s); simulator = nil }
         guard !pairingData.isEmpty else { throw LinkError.notConnected }
         if boundIf == nil && provider == nil { provider = try makeProvider() }
+        if !heartbeatAlive { try startHeartbeat() }
         do {
             simulator = try openSimulator()
         } catch {
@@ -156,11 +216,13 @@ final class DeviceLink: @unchecked Sendable {
             // Provider itself may be stale; rebuild it from scratch.
             if let p = provider { idevice_provider_free(p); provider = nil }
             provider = try makeProvider()
+            try startHeartbeat()
             simulator = try openSimulator()
         }
     }
 
     private func teardown() {
+        stopHeartbeat()
         if let s = simulator { lockdown_location_simulation_free(s); simulator = nil }
         if let p = provider { idevice_provider_free(p); provider = nil }
     }
