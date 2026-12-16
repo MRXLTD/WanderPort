@@ -33,6 +33,11 @@ struct ContentView: View {
             }
             .padding(.horizontal, 10)
             .padding(.top, 4)
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { setTopInset(g.frame(in: .global).maxY) }
+                    .onChange(of: g.frame(in: .global).maxY) { setTopInset($0) }
+            })
 
             if let t = state.toast {
                 Text(t)
@@ -47,6 +52,11 @@ struct ContentView: View {
             ControlPanel(search: { sheet = .search($0) })
                 .padding(.horizontal, 8)
                 .padding(.bottom, 4)
+                .background(GeometryReader { g in
+                    Color.clear
+                        .onAppear { setBottomInset(g.frame(in: .global).minY) }
+                        .onChange(of: g.frame(in: .global).minY) { setBottomInset($0) }
+                })
         }
         .animation(.easeInOut(duration: 0.2), value: state.toast)
         .modifier(TwoFactorPrompt(signing: state.signing))
@@ -75,6 +85,17 @@ struct ContentView: View {
         .onOpenURL { url in   // "Open in WanderPort" from Files, Mail or AirDrop
             Task { await state.importPairing(from: url) }
         }
+    }
+
+    /// Keeps the map's idea of its visible area in step with the overlays.
+    private func setTopInset(_ maxY: CGFloat) {
+        if abs(state.mapInsets.top - maxY) > 1 { state.mapInsets.top = maxY }
+    }
+
+    private func setBottomInset(_ panelTop: CGFloat) {
+        let screen = UIScreen.main.bounds.height
+        let covered = max(screen - panelTop, 0)
+        if abs(state.mapInsets.bottom - covered) > 1 { state.mapInsets.bottom = covered }
     }
 
     private var topBar: some View {
