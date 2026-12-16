@@ -155,7 +155,7 @@ struct ContentView: View {
     private var chipText: String {
         if state.linkLost { return "Connection lost · retrying" }
         if let r = state.redLight { return "Red light · \(r) s" }
-        return state.isPlaying ? "Simulating route" : "Simulated location"
+        return state.isPlaying ? (state.routeStyle == .walk ? "Walking route" : "Driving route") : "Simulated location"
     }
 
     /// Compass button: north up, or the map turns with the phone.
