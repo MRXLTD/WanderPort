@@ -35,13 +35,28 @@ enum StoredFile: String, CaseIterable {
         let fm = FileManager.default
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         guard let items = try? fm.contentsOfDirectory(at: docs, includingPropertiesForKeys: nil) else { return nil }
-        let candidate = items.first { ["mobiledevicepairing", "plist"].contains($0.pathExtension.lowercased()) }
-        guard let candidate, let data = try? Data(contentsOf: candidate), looksLikePairing(data) else { return nil }
+        let candidate = items.first {
+            ["mobiledevicepairing", "plist"].contains($0.pathExtension.lowercased())
+                && (try? Data(contentsOf: $0)).map(looksLikePairing) == true
+        }
+        guard let candidate, let data = try? Data(contentsOf: candidate) else { return nil }
         do {
             try data.write(to: pairing.url, options: .atomic)
             try? fm.removeItem(at: candidate)
             return candidate.lastPathComponent
         } catch { return nil }
+    }
+
+    /// Apple ID sent by the WanderPort PC tool: Documents/WanderPort.wpaccount, a plist with
+    /// "appleID" and "password". Read once, then deleted (the password moves to the keychain).
+    static func takeAccountFromDocuments() -> (appleID: String, password: String)? {
+        let fm = FileManager.default
+        let url = fm.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("WanderPort.wpaccount")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        try? fm.removeItem(at: url)
+        guard let d = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let id = d["appleID"] as? String, let pw = d["password"] as? String, !id.isEmpty, !pw.isEmpty else { return nil }
+        return (id, pw)
     }
 
     /// A pairing file is a property list holding the host's keys and certificates.

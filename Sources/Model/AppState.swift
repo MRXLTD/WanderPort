@@ -212,6 +212,11 @@ final class AppState: ObservableObject {
                 return
             }
         } else {
+            if let account = StoredFile.takeAccountFromDocuments() {
+                signing.saveAccount(appleID: account.appleID, password: account.password)
+                note("Apple ID received from the PC tool.")
+                flash("Apple ID saved")
+            }
             name = StoredFile.importPairingFromDocuments()
         }
         guard let name else { return }

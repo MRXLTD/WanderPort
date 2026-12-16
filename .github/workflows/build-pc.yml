@@ -1,0 +1,56 @@
+name: Build WanderPort PC
+
+on:
+  push:
+    branches: [main]
+    paths: ["PC/**", ".github/workflows/build-pc.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: build-pc
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: PC
+
+      - name: Build WanderPortPC.exe
+        working-directory: PC
+        run: |
+          set -o pipefail
+          cargo build --release 2>&1 | tee ../cargo.log
+          cp target/release/WanderPortPC.exe ../WanderPortPC.exe
+
+      - name: Publish build log on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          touch cargo.log
+          grep -nE -A14 "^error|error\[" cargo.log | head -500 > errors.txt || true
+          echo "PC build of $(git rev-parse --short HEAD) failed." >> errors.txt
+          tail -c 200000 cargo.log > cargo-tail.log
+          gh release delete ci-log-pc -y --cleanup-tag || true
+          gh release create ci-log-pc errors.txt cargo-tail.log --prerelease --latest=false \
+            --title "CI log (last failed PC build)" --notes "PC build of $(git rev-parse --short HEAD) failed."
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -m1 '^version' PC/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          NOTES="WanderPort PC $VERSION (build ${{ github.run_number }}, $(git rev-parse --short HEAD)). Needs Apple Devices (Microsoft Store) or iTunes for USB."
+          gh release delete pc -y --cleanup-tag || true
+          gh release create pc WanderPortPC.exe --title "WanderPort PC $VERSION (build ${{ github.run_number }})" --notes "$NOTES" --latest=false

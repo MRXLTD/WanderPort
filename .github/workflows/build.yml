@@ -3,7 +3,7 @@ name: Build IPA
 on:
   push:
     branches: [main]
-    paths-ignore: [.github/workflows/runner-probe.yml]
+    paths-ignore: [.github/workflows/runner-probe.yml, .github/workflows/build-pc.yml, "PC/**"]
   workflow_dispatch:
     inputs:
       idevice_ref:
