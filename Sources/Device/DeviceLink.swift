@@ -17,7 +17,7 @@ enum LinkError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noPairingFile: return "Import a pairing file first (Setup)."
-        case .badAddress(let a): return "“\(a)” is not a valid IPv4 address."
+        case .badAddress(let a): return "“\(a)” is not a valid IP address."
         case .needsDeveloperImage: return "The Developer Disk Image is not mounted. Import DeveloperDiskImage.dmg and its .signature in Setup."
         case .unsupportedVersion(let v): return "iOS \(v) uses a different location service (iOS 17+). This build targets iOS 16."
         case .notConnected: return "Not connected to the device."
@@ -78,6 +78,18 @@ final class DeviceLink: @unchecked Sendable {
             let already = try ensureDeveloperImage(prov, image: image, signature: signature)
             simulator = try openSimulator(prov)
             return ConnectResult(iosVersion: version, imageWasAlreadyMounted: already)
+        }
+    }
+
+    /// Diagnostics: opens a lockdown session at `address` and returns the iOS version.
+    /// Doesn't touch the current connection.
+    func probe(pairing: Data, address: String) async throws -> String {
+        try await run { [self] in
+            guard !pairing.isEmpty else { throw LinkError.noPairingFile }
+            pairingData = pairing
+            let prov = try makeProvider(host: address)
+            defer { idevice_provider_free(prov) }
+            return try readProductVersion(prov)
         }
     }
 
@@ -155,19 +167,14 @@ final class DeviceLink: @unchecked Sendable {
         return pf
     }
 
-    private func makeProvider() throws -> OpaquePointer {
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = in_port_t(62078).bigEndian // lockdownd
-        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else { throw LinkError.badAddress(host) }
+    private func makeProvider(host target: String? = nil) throws -> OpaquePointer {
+        let target = target ?? host
+        guard let addr = SocketAddress(host: target, port: 62078) else { throw LinkError.badAddress(target) } // lockdownd
 
         let pf = try makePairingHandle() // consumed by the provider on success
         var prov: OpaquePointer?
-        let err = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                idevice_tcp_provider_new(sa, pf, "WanderPort", &prov)
-            }
+        let err = addr.withSockaddr { sa in
+            idevice_tcp_provider_new(sa, pf, "WanderPort", &prov)
         }
         try check(err, "Create device connection")
         guard let prov else { throw LinkError.notConnected }

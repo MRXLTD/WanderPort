@@ -44,6 +44,24 @@ struct SetupView: View {
                 }
 
                 Section {
+                    Button {
+                        Task { await state.runDirectProbe() }
+                    } label: {
+                        HStack {
+                            Label("Test direct connection", systemImage: "bolt.horizontal.circle")
+                            Spacer()
+                            if state.probing { ProgressView() }
+                        }
+                    }
+                    .disabled(state.probing)
+                    if let summary = state.probeSummary {
+                        Text(summary).font(.footnote)
+                    }
+                } header: { Text("No-VPN test") } footer: {
+                    Text("Tries to reach this iPhone's developer service with no VPN, on loopback and on every network address it has. Turn the WireGuard tunnel off first. For the Wi‑Fi address, connect to Wi‑Fi first, and turn on Wi‑Fi sync for this pairing if your pairing tool offers it. Details appear in the Log below.")
+                }
+
+                Section {
                     fileRow("Pairing file", .pairing)
                     HStack {
                         Text("Device address")

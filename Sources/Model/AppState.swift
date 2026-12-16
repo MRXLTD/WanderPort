@@ -46,6 +46,8 @@ final class AppState: ObservableObject {
     @Published var keepTunnelAlive = UserDefaults.standard.bool(forKey: "keepTunnelAlive") {
         didSet { UserDefaults.standard.set(keepTunnelAlive, forKey: "keepTunnelAlive"); updateKeeper() }
     }
+    @Published var probing = false
+    @Published var probeSummary: String?
     @Published var filesVersion = 0 // bumps when an imported file changes, to refresh Setup
     @Published var log: [String] = []
 
@@ -129,6 +131,55 @@ final class AppState: ObservableObject {
     private func updateKeeper() {
         let need = (isPlaying && keepAlive) || (useBuiltInTunnel && keepTunnelAlive)
         if need { keeper.start() } else { keeper.stop() }
+    }
+
+    // MARK: Direct connection test (no VPN)
+
+    /// Tries to reach lockdownd at every local address without a VPN, logs each answer,
+    /// and switches the device address to the first one that gives a working session.
+    func runDirectProbe() async {
+        guard !probing else { return }
+        probing = true
+        probeSummary = nil
+        defer { probing = false }
+
+        let pairing = StoredFile.pairing.load()
+        let candidates = DirectProbe.candidates()
+        note("Direct test (no VPN): trying \(candidates.count) addresses…")
+        if pairing == nil { note("  No pairing file yet: only checking whether the port answers.") }
+
+        var openPorts: [DirectProbe.Candidate] = []
+        var working: (DirectProbe.Candidate, String)?
+        for c in candidates {
+            let tcp = await DirectProbe.tcp(c.address)
+            note("  \(c.label) \(c.address): \(tcp)")
+            guard tcp == .open else { continue }
+            openPorts.append(c)
+            guard let pairing else { continue }
+            do {
+                let version = try await link.probe(pairing: pairing, address: c.address)
+                note("    ✅ lockdown session works (iOS \(version))")
+                if working == nil { working = (c, version) }
+            } catch {
+                note("    ❌ \(error.localizedDescription)")
+            }
+        }
+
+        if let c = working?.0 {
+            host = c.address
+            probeSummary = "Works without a VPN via \(c.label). Device address set to \(c.address)."
+            note("Direct test: SUCCESS via \(c.label) \(c.address). Device address updated.")
+            flash("No VPN needed!")
+        } else if !openPorts.isEmpty && pairing == nil {
+            probeSummary = "The port answered at \(openPorts.map(\.address).joined(separator: ", ")). Import your pairing file and run the test again."
+            note("Direct test: port open but untested (no pairing file).")
+        } else if !openPorts.isEmpty {
+            probeSummary = "The port answered, but iOS refused the session. See the log; a VPN is still needed."
+            note("Direct test: port reachable but session refused.")
+        } else {
+            probeSummary = "iOS blocked every direct address. A loopback VPN is still needed."
+            note("Direct test: no direct route.")
+        }
     }
 
     // MARK: Connection
