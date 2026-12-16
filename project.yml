@@ -1,0 +1,41 @@
+# XcodeGen spec: `xcodegen generate` creates WanderPort.xcodeproj (done in CI).
+name: WanderPort
+options:
+  bundleIdPrefix: com.local
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  WanderPort:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_NAME: WanderPort
+        PRODUCT_BUNDLE_IDENTIFIER: com.local.wanderport
+        INFOPLIST_FILE: Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
+        ARCHS: arm64
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridge/WanderPort-Bridging-Header.h
+        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/Vendor/include
+        LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/Vendor/lib
+        OTHER_LDFLAGS:
+          - -lidevice_ffi
+          - -lc++
+          - -lz
+          - -lresolv
+        ENABLE_BITCODE: NO
+        DEAD_CODE_STRIPPING: YES
+    dependencies:
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: CoreFoundation.framework
