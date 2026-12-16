@@ -8,7 +8,8 @@ use idevice::{
     house_arrest::HouseArrestClient,
     installation_proxy::InstallationProxyClient,
     lockdown::LockdownClient,
-    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection, UsbmuxdProvider},
+    provider::UsbmuxdProvider,
+    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
 };
 
 use crate::{Device, Hub, LABEL, Outcome, Service};
