@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15   # if jobs sit queued, arm64 runners may be at capacity: use macos-15-intel
+    runs-on: macos-15-intel   # arm64 (macos-15) runners keep running out of capacity; Intel is slower but reliable
     env:
       IDEVICE_REF: ${{ github.event.inputs.idevice_ref || 'master' }}
     steps:
