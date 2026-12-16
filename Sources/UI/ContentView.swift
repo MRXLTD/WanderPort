@@ -161,13 +161,13 @@ struct ContentView: View {
     /// Compass button: north up, or the map turns with the phone.
     private var compassButton: some View {
         Button { state.headingUp.toggle() } label: {
-            Image(systemName: state.headingUp ? "location.north.line.fill" : "location.north.line")
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(state.headingUp ? Color.wpBlue : Color.primary)
+            CompassRose()
+                .frame(width: 34, height: 34)
                 .rotationEffect(.degrees(state.headingUp ? -state.compassHeading : 0))
                 .animation(.easeOut(duration: 0.2), value: state.compassHeading)
                 .frame(width: 46, height: 46)
                 .background(.ultraThickMaterial, in: Circle())
+                .overlay(Circle().stroke(state.headingUp ? Color.wpBlue : Color.clear, lineWidth: 2))
         }
         .buttonStyle(.plain)
     }
@@ -208,6 +208,54 @@ struct ContentView: View {
         case .connecting: return "Connecting…"
         case .failed: return "Not connected, tap"
         case .disconnected: return StoredFile.pairing.exists ? "Disconnected, tap" : "Set up, tap here"
+        }
+    }
+}
+
+
+/// A compass rose: a four-point star with a red north point and an "N" above it.
+/// Turned so it always points at real north.
+struct CompassRose: View {
+    var body: some View {
+        GeometryReader { g in
+            let r = min(g.size.width, g.size.height) / 2
+            let c = CGPoint(x: g.size.width / 2, y: g.size.height / 2)
+            ZStack {
+                // East/west points.
+                Star(points: [.init(x: 1, y: 0), .init(x: -1, y: 0)], long: r * 0.62, short: r * 0.16, center: c)
+                    .fill(Color.secondary.opacity(0.55))
+                // South point.
+                Star(points: [.init(x: 0, y: 1)], long: r * 0.62, short: r * 0.2, center: c)
+                    .fill(Color.secondary.opacity(0.85))
+                // North point.
+                Star(points: [.init(x: 0, y: -1)], long: r * 0.62, short: r * 0.2, center: c)
+                    .fill(Color.red)
+                Text("N")
+                    .font(.system(size: r * 0.5, weight: .heavy, design: .rounded))
+                    .foregroundStyle(Color.red)
+                    .position(x: c.x, y: c.y - r * 0.82)
+            }
+        }
+    }
+
+    /// Kite-shaped points from the centre outwards.
+    private struct Star: Shape {
+        let points: [CGPoint]   // unit directions
+        let long: CGFloat
+        let short: CGFloat
+        let center: CGPoint
+
+        func path(in rect: CGRect) -> Path {
+            var p = Path()
+            for d in points {
+                let side = CGPoint(x: -d.y, y: d.x)
+                p.move(to: CGPoint(x: center.x + d.x * long, y: center.y + d.y * long))
+                p.addLine(to: CGPoint(x: center.x + side.x * short, y: center.y + side.y * short))
+                p.addLine(to: center)
+                p.addLine(to: CGPoint(x: center.x - side.x * short, y: center.y - side.y * short))
+                p.closeSubpath()
+            }
+            return p
         }
     }
 }
