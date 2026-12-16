@@ -66,6 +66,8 @@ final class AppState: ObservableObject {
     @Published var isPlaying = false
     @Published var isPaused = false
     @Published var progress: Double = 0   // 0...1
+    @Published var travelled: Double = 0  // metres covered in the playing route
+    @Published var routeTotal: Double = 0 // metres in the playing route
     @Published var linkLost = false       // route auto-paused: the phone stopped accepting updates
 
     private let link = DeviceLink()
@@ -419,28 +421,44 @@ final class AppState: ObservableObject {
         updateKeeper()
     }
 
-    /// Travels the path at the chosen speed, sending one update per second.
+    /// Travels the path at the chosen speed, by the clock: each update (about once a second) moves
+    /// the position by speed × the real time elapsed, so slow updates don't slow the route down and
+    /// segment ends don't lose distance. Time spent paused or waiting for the link doesn't count.
     private func runRoute(_ route: [CLLocationCoordinate2D]) async {
-        let total = max(RouteMath.length(route), 1)
-        let tick: Double = 1.0
-        var travelled: Double = 0
-        for (a, b) in zip(route, route.dropFirst()) {
-            let seg = RouteMath.distance(a, b)
-            let heading = RouteMath.bearing(a, b)
-            var along: Double = 0
-            while along < seg {
-                if Task.isCancelled { return }
+        var cumulative: [Double] = [0]
+        for (a, b) in zip(route, route.dropFirst()) { cumulative.append(cumulative.last! + RouteMath.distance(a, b)) }
+        let total = max(cumulative.last!, 1)
+        routeTotal = total
+        travelled = 0
+        var seg = 0
+        var last = Date()
+        while travelled < total {
+            if Task.isCancelled { return }
+            if isPaused {
                 while isPaused { try? await Task.sleep(nanoseconds: 250_000_000); if Task.isCancelled { return } }
-                let c = RouteMath.interpolate(a, b, seg > 0 ? along / seg : 1)
-                guard await deliver(c) else { return }
-                if following { followCamera(at: c, heading: heading, duration: tick) }
-                progress = min((travelled + along) / total, 1)
-                try? await Task.sleep(nanoseconds: UInt64(tick * 1_000_000_000))
-                along += max(speedKmh, 0.5) / 3.6 * tick
+                last = Date()
             }
-            travelled += seg
+            while seg < route.count - 2 && cumulative[seg + 1] <= travelled { seg += 1 }
+            let a = route[seg], b = route[seg + 1]
+            let len = cumulative[seg + 1] - cumulative[seg]
+            let c = RouteMath.interpolate(a, b, len > 0 ? (travelled - cumulative[seg]) / len : 1)
+            let ok = await send(c)
+            if !ok {
+                guard await waitForLink(c) else { return }
+                last = Date()
+            }
+            if following { followCamera(at: c, heading: RouteMath.bearing(a, b), duration: 1) }
+            progress = min(travelled / total, 1)
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            let now = Date()
+            let dt = min(now.timeIntervalSince(last), 5)   // cap: after the app was suspended, don't leap
+            last = now
+            if !isPaused { travelled = min(travelled + max(speedKmh, 0.5) / 3.6 * dt, total) }
         }
-        if let last = route.last { guard await deliver(last) else { return } }
+        if let end = route.last {
+            if !(await send(end)) { guard await waitForLink(end) else { return } }
+        }
+        travelled = total
         progress = 1
 
         isPlaying = false; isPaused = false
@@ -462,11 +480,10 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Sends a route point. If the phone stops accepting updates, the route pauses here (the phone
-    /// keeps the last location), retries every few seconds, and carries on from this same point
-    /// once the link is back. Returns false only if the route was stopped meanwhile.
-    private func deliver(_ c: CLLocationCoordinate2D) async -> Bool {
-        if await send(c) { return true }
+    /// The phone stopped accepting updates: the route pauses at `c` (the phone keeps the last
+    /// location), retries every few seconds, and carries on from this same point once the link is
+    /// back. Returns false only if the route was stopped meanwhile.
+    private func waitForLink(_ c: CLLocationCoordinate2D) async -> Bool {
         linkLost = true
         flash("Connection lost, route paused")
         defer { linkLost = false }

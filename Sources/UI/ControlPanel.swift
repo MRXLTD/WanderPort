@@ -148,6 +148,15 @@ struct ControlPanel: View {
     }
 
     private var routeSummary: String {
+        if state.isPlaying {
+            let left = max(state.routeTotal - state.travelled, 0)
+            let secs = left / (max(state.speedKmh, 0.5) / 3.6)
+            let arrive = Date().addingTimeInterval(secs).formatted(date: .omitted, time: .shortened)
+            let time = secs < 60 ? "<1 min" : secs < 3600 ? "\(Int(secs / 60)) min"
+                : String(format: "%d h %02d min", Int(secs) / 3600, Int(secs) % 3600 / 60)
+            let dist = left < 1000 ? "\(Int(left)) m" : String(format: "%.1f km", left / 1000)
+            return "\(dist) left · \(time) · arrive \(arrive)"
+        }
         guard state.routeTo != nil else { return "Pick a destination, or long‑press the map" }
         let km = state.routeLength / 1000
         let mins = km / max(state.speedKmh, 0.5) * 60
