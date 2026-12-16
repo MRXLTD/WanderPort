@@ -323,7 +323,7 @@ final class AppState: ObservableObject {
             simulated = c
             driftCenter = c
             updateDrift()
-            show(c, distance: 900)
+            show(c, distance: 250)   // street level
             note(String(format: "Teleported to %.6f, %.6f", c.latitude, c.longitude))
             flash("Location set")
         } catch {
