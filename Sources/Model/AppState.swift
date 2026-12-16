@@ -74,6 +74,12 @@ final class AppState: ObservableObject {
     @Published var secondsLeft: Double = 0
     @Published var redLight: Int?         // seconds left waiting at a red light
     @Published var currentKmh: Double = 0 // speed of the simulated car/walker right now
+    /// Teleport: wobble a few metres around the pin like a real GPS fix does.
+    @Published var drift = UserDefaults.standard.bool(forKey: "teleportDrift") {
+        didSet { UserDefaults.standard.set(drift, forKey: "teleportDrift"); updateDrift() }
+    }
+    private var driftCenter: CLLocationCoordinate2D?
+    private var driftTask: Task<Void, Never>?
     private var skipLight = false
     @Published var preparing = false      // loading road data before playback
     @Published var isBuilding = false
@@ -179,7 +185,7 @@ final class AppState: ObservableObject {
     /// Background location keeps the process alive while a route plays.
     private func updateKeeper() {
         // While simulating in "restore on close" mode, stay alive so iOS tells us when the app is closed.
-        if isPlaying || (simulated != nil && !keepLocationOnClose) { keeper.start() } else { keeper.stop() }
+        if isPlaying || driftTask != nil || (simulated != nil && !keepLocationOnClose) { keeper.start() } else { keeper.stop() }
     }
 
     // MARK: Pairing file
@@ -303,6 +309,8 @@ final class AppState: ObservableObject {
         do {
             try await link.setLocation(latitude: c.latitude, longitude: c.longitude)
             simulated = c
+            driftCenter = c
+            updateDrift()
             show(c, distance: 900)
             note(String(format: "Teleported to %.6f, %.6f", c.latitude, c.longitude))
             flash("Location set")
@@ -312,8 +320,49 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: Drift (natural GPS wobble while teleported)
+
+    /// Starts or stops the wobble to match the toggle and the current state.
+    func updateDrift() {
+        driftTask?.cancel(); driftTask = nil
+        if drift, !isPlaying, simulated != nil, let c = driftCenter {
+            driftTask = Task { [weak self] in await self?.runDrift(around: c) }
+        } else if !drift, !isPlaying, simulated != nil, let c = driftCenter {
+            // Turned off: settle back exactly on the pin.
+            Task { [link] in try? await link.setLocation(latitude: c.latitude, longitude: c.longitude) }
+        }
+        updateKeeper()
+    }
+
+    /// After launch in "keep location" mode: wobble around the location that was kept.
+    func resumeDrift() {
+        guard driftCenter == nil, let s = simulated, isConnected else { return }
+        driftCenter = s
+        updateDrift()
+    }
+
+    /// A slow random wander within about 6 m of the pin, pulled back towards it, with an
+    /// occasional bigger jump, which is how a stationary phone's GPS usually behaves.
+    private func runDrift(around c: CLLocationCoordinate2D) async {
+        var east = 0.0, north = 0.0
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: UInt64(Double.random(in: 1.0...2.5) * 1_000_000_000))
+            if Task.isCancelled || isPlaying { return }
+            east += -0.2 * east + Double.random(in: -1.3...1.3)
+            north += -0.2 * north + Double.random(in: -1.3...1.3)
+            if Double.random(in: 0..<1) < 0.04 { east += Double.random(in: -4...4); north += Double.random(in: -4...4) }
+            let r = (east * east + north * north).squareRoot()
+            if r > 8 { east *= 8 / r; north *= 8 / r }
+            let lat = c.latitude + north / 111_320
+            let lon = c.longitude + east / (111_320 * cos(c.latitude * .pi / 180))
+            try? await link.setLocation(latitude: lat, longitude: lon)
+        }
+    }
+
     func resetLocation() async {
         stopRoute()
+        driftCenter = nil
+        driftTask?.cancel(); driftTask = nil
         guard await ensureConnected() else { return }
         do {
             try await link.clearLocation()
@@ -444,6 +493,7 @@ final class AppState: ObservableObject {
         guard path.count >= 2 else { return }
         guard await ensureConnected() else { flash("Not connected, open Setup"); return }
 
+        driftTask?.cancel(); driftTask = nil; driftCenter = nil
         isPlaying = true; isPaused = false; progress = 0
         following = true
         updateKeeper()

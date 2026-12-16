@@ -15,9 +15,17 @@ struct ControlPanel: View {
             BigSegment(selection: $state.mode, options: Mode.allCases.map { ($0, Text($0.rawValue)) })
                 .disabled(state.isPlaying)
 
-            if state.mode == .teleport { teleport } else { route }
+            // Teleport sits to the left of Route: switching slides the forms sideways.
+            ZStack {
+                if state.mode == .teleport {
+                    teleport.transition(.move(edge: .leading).combined(with: .opacity))
+                } else {
+                    route.transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
         }
         .padding(12)
+        .clipped()
         .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .alert("Save place", isPresented: $naming) {
             TextField("Name", text: $placeName)
@@ -37,6 +45,10 @@ struct ControlPanel: View {
 
     private var teleport: some View {
         VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                chip("Drift", icon: "dot.radiowaves.left.and.right", on: $state.drift)
+                Spacer(minLength: 0)
+            }
             Text(targetText)
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(.secondary)
@@ -211,17 +223,26 @@ struct BigSegment<T: Hashable>: View {
     @Binding var selection: T
     let options: [(T, Text)]
     @Environment(\.isEnabled) private var isEnabled
+    @Namespace private var highlight
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(options.indices, id: \.self) { i in
                 let (value, label) = options[i]
                 let on = value == selection
-                Button { selection = value } label: {
+                Button {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { selection = value }
+                } label: {
                     label.font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity).frame(height: 36)
                         .foregroundStyle(on ? Color.white : Color.primary)
-                        .background(on ? Color.wpBlue : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .background {
+                            // One highlight that slides between segments.
+                            if on {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.wpBlue)
+                                    .matchedGeometryEffect(id: "selected", in: highlight)
+                            }
+                        }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

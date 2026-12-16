@@ -67,6 +67,7 @@ struct ContentView: View {
             if StoredFile.pairing.exists && !state.isConnected { await state.connect() }
             await state.restoreRealGPSOnLaunch()
             await state.signingCheck()
+            state.resumeDrift()
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active { Task { await state.importPairing(); await state.signingCheck() } }
