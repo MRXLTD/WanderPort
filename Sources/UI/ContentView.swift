@@ -61,6 +61,7 @@ struct ContentView: View {
             state.startLocationUpdates()
             await state.importPairing()   // a file dropped into WanderPort's Files folder
             if StoredFile.pairing.exists && !state.isConnected { await state.connect() }
+            await state.restoreRealGPSOnLaunch()
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active { Task { await state.importPairing() } }
@@ -113,11 +114,11 @@ struct ContentView: View {
         .transition(.opacity)
     }
 
-    /// Google Maps–style locate button: current (or simulated) location, then the real one;
-    /// during a route it switches the camera back to "follow".
+    /// Locate button: back to the real location; during a route, follow / unlock the map.
     private var locateButton: some View {
         Button { state.locate() } label: {
-            Image(systemName: state.following ? "location.north.line.fill" : "location")
+            Image(systemName: state.isPlaying ? (state.following ? "location.north.line.fill" : "location.north.line")
+                                               : (state.simulated == nil ? "location" : "location.fill"))
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(Color.wpBlue)
                 .frame(width: 44, height: 44)

@@ -32,7 +32,7 @@ final class AppState: ObservableObject {
     @Published var target: CLLocationCoordinate2D?
     /// The location WanderPort last sent (nil = no simulation active).
     @Published var simulated: CLLocationCoordinate2D? = LocationMemory.loadSimulated() {
-        didSet { LocationMemory.saveSimulated(simulated) }
+        didSet { LocationMemory.saveSimulated(simulated); updateKeeper() }
     }
     /// What iOS reports for this phone right now (equals the simulated location while simulating).
     @Published var deviceLocation: CLLocationCoordinate2D?
@@ -67,8 +67,36 @@ final class AppState: ObservableObject {
     private let keeper = BackgroundKeeper()
     private let tracker = LocationTracker()
     private var ignoreRealUntil = Date.distantPast
-    private var showedRealLast = false
     private var centeredOnLaunch = false
+    private var recenterOnRealFix = false
+    private var launchCleared = false
+
+    init() {
+        // Closing WanderPort (swiping it away) restores the real GPS. iOS only tells a running app,
+        // which is why the background keeper stays on while a location is simulated.
+        let link = self.link
+        NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification,
+                                               object: nil, queue: nil) { _ in
+            link.clearLocationBlocking(timeout: 3)
+            LocationMemory.saveSimulated(nil)
+        }
+    }
+
+    /// Every launch starts on the real GPS: clears any simulation left from a previous session
+    /// (for example if iOS ended WanderPort without warning).
+    func restoreRealGPSOnLaunch() async {
+        guard !launchCleared, isConnected, !isPlaying else { return }
+        launchCleared = true
+        do {
+            try await link.clearLocation()
+            simulated = nil
+            ignoreRealUntil = Date().addingTimeInterval(4)
+            recenterOnRealFix = true
+            note("Launch: real GPS restored.")
+        } catch {
+            note("Launch reset failed: \(error.localizedDescription)")
+        }
+    }
     private var playTask: Task<Void, Never>?
 
     var isConnected: Bool { if case .connected = connection { return true }; return false }
@@ -99,7 +127,7 @@ final class AppState: ObservableObject {
 
     /// Background location keeps the process alive while a route plays.
     private func updateKeeper() {
-        if isPlaying { keeper.start() } else { keeper.stop() }
+        if isPlaying || simulated != nil { keeper.start() } else { keeper.stop() }
     }
 
     // MARK: Pairing file
@@ -200,9 +228,14 @@ final class AppState: ObservableObject {
 
     func disconnect() async {
         stopRoute()
-        await link.disconnect()
+        await link.disconnect()   // clears the simulated location first
+        if simulated != nil {
+            simulated = nil
+            ignoreRealUntil = Date().addingTimeInterval(4)
+            recenterOnRealFix = true
+        }
         connection = .disconnected
-        note("Disconnected.")
+        note("Disconnected, real GPS restored.")
     }
 
     private func ensureConnected() async -> Bool {
@@ -234,6 +267,7 @@ final class AppState: ObservableObject {
             try await link.clearLocation()
             simulated = nil
             ignoreRealUntil = Date().addingTimeInterval(4)   // iOS may still report the old fake fix briefly
+            recenterOnRealFix = true
             note("Real GPS restored.")
             flash("Real GPS restored")
         } catch {
@@ -267,6 +301,7 @@ final class AppState: ObservableObject {
         if simulated == nil && Date() > ignoreRealUntil {
             realLocation = c
             LocationMemory.saveReal(c)
+            if recenterOnRealFix { recenterOnRealFix = false; show(c) }
         }
         if !centeredOnLaunch {
             centeredOnLaunch = true
@@ -278,24 +313,19 @@ final class AppState: ObservableObject {
         camera = CameraCommand(center: c, distance: distance, duration: duration)
     }
 
-    /// The map's locate button: follow the route while one plays; otherwise jump to the simulated
-    /// location, and on the next tap to the real one (and back).
+    /// The map's locate button. During a route it switches between following the route and
+    /// leaving the map where it is (playback continues either way). Otherwise it brings the phone
+    /// back to its real location: it stops any simulation and centers on the real GPS fix.
     func locate() {
         if isPlaying {
-            following = true
-            if let s = simulated { followCamera(at: s, heading: nil, duration: 0.5) }
-            flash("Following route")
+            following.toggle()
+            if following, let s = simulated { followCamera(at: s, heading: nil, duration: 0.5) }
+            flash(following ? "Following route" : "Map unlocked")
             return
         }
         following = false
-        if let s = simulated {
-            if showedRealLast || realLocation == nil {
-                show(s); showedRealLast = false
-                flash("Simulated location")
-            } else {
-                show(realLocation!); showedRealLast = true
-                flash("Real location")
-            }
+        if simulated != nil {
+            Task { await resetLocation() }   // recenters once iOS reports the real location
         } else if let d = deviceLocation ?? realLocation {
             show(d)
         } else {

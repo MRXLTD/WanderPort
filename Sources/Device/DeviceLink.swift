@@ -188,8 +188,25 @@ final class DeviceLink: @unchecked Sendable {
         }
     }
 
+    /// Restores the real GPS, then closes the connection.
     func disconnect() async {
-        _ = try? await run { [self] in teardown() }
+        _ = try? await run { [self] in
+            try? sendClear()
+            teardown()
+        }
+    }
+
+    /// For app termination: clears the simulated location, waiting at most `timeout` seconds.
+    /// Safe to call from the main thread (the work runs on the device queue).
+    @discardableResult
+    func clearLocationBlocking(timeout: TimeInterval) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        var ok = false
+        queue.async { [self] in
+            ok = (try? sendClear()) != nil || ((try? reopenSimulator()) != nil && (try? sendClear()) != nil)
+            done.signal()
+        }
+        return done.wait(timeout: .now() + timeout) == .success && ok
     }
 
     // MARK: Internals (queue only)

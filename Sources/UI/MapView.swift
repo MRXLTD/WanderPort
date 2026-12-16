@@ -54,9 +54,6 @@ struct MapView: UIViewRepresentable {
                 for (i, v) in state.routeVia.enumerated() { anns.append(Pin(coordinate: v.coordinate, kind: .via(i + 1))) }
                 if let t = state.routeTo { anns.append(Pin(coordinate: t.coordinate, kind: .destination)) }
             }
-            if state.simulated != nil, let r = state.realLocation {
-                anns.append(Pin(coordinate: r, kind: .real))
-            }
             let key = anns.map { "\($0.kind)\($0.coordinate.latitude),\($0.coordinate.longitude)" }.joined(separator: "|")
             if key != lastAnnotationKey {
                 lastAnnotationKey = key
