@@ -45,7 +45,8 @@ jobs:
         run: |
           export IPHONEOS_DEPLOYMENT_TARGET=16.0
           export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$(xcrun --sdk iphoneos --show-sdk-path)"
-          cargo build --release --target aarch64-apple-ios
+          set -o pipefail
+          cargo build --release --target aarch64-apple-ios 2>&1 | tee "$GITHUB_WORKSPACE/cargo.log"
           LIB=target/aarch64-apple-ios/release/libwanderport_native.a
           HDR=../idevice-src/ffi/idevice.h; [ -f "$HDR" ] || HDR=../idevice-src/cpp/include/idevice.h
           echo "lib: $LIB  header: $HDR"; ls -la "$LIB"
@@ -85,6 +86,18 @@ jobs:
           path: |
             xcodebuild.log
             idevice-commit.txt
+
+      # Logs are public as a release asset, so a failure can be read without signing in.
+      - name: Publish build log on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          touch cargo.log xcodebuild.log
+          grep -nE "^(error|warning: unused)|^ *--> |error\[|Undefined symbol|error:" cargo.log xcodebuild.log | head -300 > errors.txt || true
+          gh release delete ci-log -y --cleanup-tag || true
+          gh release create ci-log errors.txt cargo.log xcodebuild.log --prerelease --title "CI log (last failed build)" \
+            --notes "Build of $(git rev-parse --short HEAD) failed."
 
       - name: Publish "latest" release (direct .ipa link for Safari / SideStore)
         env:
