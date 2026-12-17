@@ -12,7 +12,7 @@ struct MapView: UIViewRepresentable {
         let map = MKMapView()
         map.delegate = context.coordinator
         map.showsCompass = false   // WanderPort's own compass button replaces it
-        map.showsUserLocation = true
+        map.showsUserLocation = !Demo.active   // screenshots draw their own dot (see Pin.Kind.demoDot)
         map.pointOfInterestFilter = .excludingAll
         // Keep MapKit's compass/legal label clear of the top bar and bottom panel.
         map.layoutMargins = UIEdgeInsets(top: 112, left: 8, bottom: 300, right: 8)
@@ -60,6 +60,7 @@ struct MapView: UIViewRepresentable {
                 for (i, v) in state.routeVia.enumerated() { anns.append(Pin(coordinate: v.coordinate, kind: .via(i + 1))) }
                 if let t = state.routeTo { anns.append(Pin(coordinate: t.coordinate, kind: .destination)) }
             }
+            if Demo.active, let d = state.deviceLocation { anns.append(Pin(coordinate: d, kind: .demoDot)) }
             let key = anns.map { "\($0.kind)\($0.coordinate.latitude),\($0.coordinate.longitude)" }.joined(separator: "|")
             if key != lastAnnotationKey {
                 lastAnnotationKey = key
@@ -208,6 +209,23 @@ struct MapView: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
             guard let pin = annotation as? Pin else { return nil } // the blue dot keeps MapKit's style
+            if case .demoDot = pin.kind {
+                // Looks like MapKit's own location dot, for screenshots in the Simulator.
+                let v = MKAnnotationView(annotation: pin, reuseIdentifier: nil)
+                v.image = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 30)).image { ctx in
+                    let g = ctx.cgContext
+                    g.setFillColor(UIColor.systemBlue.withAlphaComponent(0.16).cgColor)
+                    g.fillEllipse(in: CGRect(x: 0, y: 0, width: 30, height: 30))
+                    g.setShadow(offset: CGSize(width: 0, height: 1), blur: 3, color: UIColor.black.withAlphaComponent(0.3).cgColor)
+                    g.setFillColor(UIColor.white.cgColor)
+                    g.fillEllipse(in: CGRect(x: 6, y: 6, width: 18, height: 18))
+                    g.setShadow(offset: .zero, blur: 0, color: nil)
+                    g.setFillColor(UIColor.systemBlue.cgColor)
+                    g.fillEllipse(in: CGRect(x: 9, y: 9, width: 12, height: 12))
+                }
+                v.displayPriority = .required
+                return v
+            }
             if case .real = pin.kind {
                 let v = MKMarkerAnnotationView(annotation: pin, reuseIdentifier: nil)
                 v.markerTintColor = .systemGray
@@ -230,7 +248,7 @@ struct MapView: UIViewRepresentable {
             case .destination:
                 v.markerTintColor = .wpIndigo
                 v.glyphImage = UIImage(systemName: "flag.checkered")
-            case .real:
+            case .real, .demoDot:
                 break
             }
             return v
@@ -240,9 +258,10 @@ struct MapView: UIViewRepresentable {
 
 final class Pin: NSObject, MKAnnotation {
     enum Kind: CustomStringConvertible {
-        case target, start, via(Int), destination, real
+        case target, start, via(Int), destination, real, demoDot
         var description: String {
             switch self {
+            case .demoDot: return "me"
             case .target: return "t"
             case .start: return "s"
             case .via(let n): return "v\(n)"

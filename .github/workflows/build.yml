@@ -3,7 +3,7 @@ name: Build IPA
 on:
   push:
     branches: [main]
-    paths-ignore: [.github/workflows/runner-probe.yml, .github/workflows/build-pc.yml, "PC/**"]
+    paths-ignore: [.github/workflows/runner-probe.yml, .github/workflows/build-pc.yml, "PC/**", "README.md", "docs/**"]
   workflow_dispatch:
     inputs:
       idevice_ref:
@@ -116,3 +116,93 @@ jobs:
           gh release create latest WanderPort.ipa --title "$NAME" --notes "$NOTES"
           # …and a permanent release per build, to go back to an older one if needed.
           gh release create "v$VERSION-build${{ github.run_number }}" WanderPort.ipa --title "$NAME" --notes "$NOTES" --latest=false
+
+      # README screenshots: the same app built for the iOS Simulator and opened in demo scenes
+      # (Sources/Model/Demo.swift: London landmarks, no device, no account). Runs after the IPA is
+      # published and can't fail the build. Only when the screens may have changed.
+      - name: Decide whether to update screenshots
+        id: shots
+        continue-on-error: true
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then echo "take=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git fetch --quiet --no-tags --depth=50 origin main || true
+          CHANGED=$(git diff --name-only "${{ github.event.before }}" HEAD -- Sources/UI Sources/Model Resources 2>/dev/null || echo unknown)
+          echo "$CHANGED"
+          if [ -n "$CHANGED" ]; then echo "take=yes" >> "$GITHUB_OUTPUT"; else echo "take=no" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Build for the Simulator
+        id: simbuild
+        if: steps.shots.outputs.take == 'yes'
+        continue-on-error: true
+        run: |
+          # Demo scenes never talk to a device, so empty stand-ins replace the native library.
+          grep -rhoE '[a-z][a-z0-9_]*\(' Sources --include=*.swift | tr -d '(' | sort -u > used.txt
+          cat Vendor/include/idevice.h Native/wanderport_native.h Sources/Bridge/WanderPort-Bridging-Header.h \
+            | sed -nE 's/^[A-Za-z][^(]*[ *]([a-z_][a-z0-9_]*)\(.*/\1/p' | sort -u > declared.txt
+          comm -12 used.txt declared.txt > stubs.txt
+          echo "$(wc -l < stubs.txt | tr -d ' ') native functions stubbed"
+          while read -r f; do echo "void *$f(void) { return 0; }"; done < stubs.txt > stub.c
+          mkdir -p SimVendor/lib
+          xcrun --sdk iphonesimulator clang -c stub.c -o stub.o -arch x86_64 \
+            -isysroot "$(xcrun --sdk iphonesimulator --show-sdk-path)" -mios-simulator-version-min=16.0
+          ar rcs SimVendor/lib/libwanderport_native.a stub.o
+          set -o pipefail
+          xcodebuild -project WanderPort.xcodeproj -scheme WanderPort -sdk iphonesimulator -configuration Debug \
+            -derivedDataPath simbuild ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
+            'LIBRARY_SEARCH_PATHS=$(PROJECT_DIR)/SimVendor/lib' build | tee sim-xcodebuild.log | grep -E "error:|BUILD" || true
+          test -d simbuild/Build/Products/Debug-iphonesimulator/WanderPort.app
+
+      - name: Take screenshots
+        id: take
+        if: steps.simbuild.outcome == 'success'
+        continue-on-error: true
+        run: |
+          RUNTIME=$(xcrun simctl list runtimes iOS -j | python3 -c "import json,sys; r=[x for x in json.load(sys.stdin)['runtimes'] if x.get('isAvailable')]; print(r[-1]['identifier'])")
+          UDID=$(xcrun simctl create shots com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$RUNTIME" 2>/dev/null \
+                 || xcrun simctl create shots "iPhone 16" "$RUNTIME")
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 \
+            --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100 || true
+          xcrun simctl install "$UDID" simbuild/Build/Products/Debug-iphonesimulator/WanderPort.app
+          xcrun simctl privacy "$UDID" grant location-always com.local.wanderport || true
+          xcrun simctl location "$UDID" set 51.50803,-0.12804 || true
+          mkdir -p docs/screenshots
+          shoot() {  # scene, file name, light/dark
+            xcrun simctl ui "$UDID" appearance "$3"
+            xcrun simctl terminate "$UDID" com.local.wanderport >/dev/null 2>&1 || true
+            xcrun simctl launch "$UDID" com.local.wanderport -WPDemo "$1"
+            sleep 16
+            xcrun simctl io "$UDID" screenshot --type=png "docs/screenshots/$2.png"
+          }
+          shoot teleport teleport light
+          shoot route route light
+          shoot driving driving light
+          shoot favourites favourites light
+          shoot settings settings light
+          shoot driving driving-dark dark
+          ls -la docs/screenshots
+
+      - name: Commit screenshots
+        if: steps.take.outcome == 'success'
+        continue-on-error: true
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshots
+          if git diff --cached --quiet; then echo "Screenshots unchanged"; exit 0; fi
+          git commit -m "Update README screenshots ($(git rev-parse --short HEAD))"
+          git pull --rebase --quiet origin main || true
+          git push origin HEAD:main
+
+      - name: Publish screenshot log on failure
+        if: steps.simbuild.outcome == 'failure' || steps.take.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          touch sim-xcodebuild.log
+          grep -nE -A12 "error:|Undefined symbol" sim-xcodebuild.log | head -300 > shots-errors.txt || true
+          echo "Screenshots for $(git rev-parse --short HEAD) failed." >> shots-errors.txt
+          gh release delete ci-log-shots -y --cleanup-tag || true
+          gh release create ci-log-shots shots-errors.txt sim-xcodebuild.log --prerelease --latest=false \
+            --title "CI log (last failed screenshots)" --notes "Screenshots for $(git rev-parse --short HEAD) failed."

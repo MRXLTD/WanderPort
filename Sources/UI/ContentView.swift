@@ -84,6 +84,10 @@ struct ContentView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: state.simulated != nil)
         .task {
+            if let scene = Demo.scene {   // README screenshots (Simulator only)
+                if let s = await state.startDemo(scene) { sheet = s }
+                return
+            }
             state.startLocationUpdates()
             await state.importPairing()   // a file dropped into WanderPort's Files folder
             if StoredFile.pairing.exists && !state.isConnected { await state.connect() }
@@ -92,7 +96,7 @@ struct ContentView: View {
             state.resumeDrift()
         }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { Task { await state.importPairing(); await state.signingCheck() } }
+            if phase == .active && !Demo.active { Task { await state.importPairing(); await state.signingCheck() } }
         }
         .onOpenURL { url in   // "Open in WanderPort" from Files, Mail or AirDrop
             Task { await state.importPairing(from: url) }

@@ -137,7 +137,7 @@ final class AppState: ObservableObject {
 
     /// After connecting / returning to the app: read the real expiry, refresh if 6.5 days have passed.
     func signingCheck() async {
-        guard isConnected else { return }
+        guard isConnected, !Demo.active else { return }
         await signing.readInstalledExpiry(from: link)
         await signing.refreshIfDue(link: link, interactive: true, log: { [weak self] in self?.note($0) })
     }
@@ -199,7 +199,8 @@ final class AppState: ObservableObject {
     func flash(_ s: String, icon: String = "checkmark.circle.fill", tint: Color = .wpBlue) {
         let t = Toast(text: s, icon: icon, tint: tint)
         toast = t
-        Task { try? await Task.sleep(nanoseconds: 2_500_000_000); if toast == t { toast = nil } }
+        let seconds = Demo.active ? 600.0 : 2.5   // screenshots keep the notification on screen
+        Task { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)); if toast == t { toast = nil } }
     }
 
     /// Background location keeps the process alive while a route plays.

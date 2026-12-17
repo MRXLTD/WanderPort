@@ -45,6 +45,9 @@ final class SigningManager: ObservableObject {
         }
     }
 
+    /// Screenshots: a plausible signing date (nothing is stored).
+    func showDemo() { signedUntil = Date().addingTimeInterval(5.6 * 86_400) }
+
     // MARK: Account
 
     func saveAccount(appleID: String, password: String) {
