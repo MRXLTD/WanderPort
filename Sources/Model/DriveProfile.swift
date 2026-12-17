@@ -1,5 +1,6 @@
 import Foundation
 import CoreLocation
+import CryptoKit
 
 /// How fast to travel at each point of a route, plus where to wait at red lights.
 /// Speeds are smoothed so the car accelerates and brakes gradually.
@@ -61,30 +62,46 @@ enum DriveProfileBuilder {
     static let lateral = 2.2    // m/s² sideways: how fast corners are taken
     static let stopChance = 0.5 // share of traffic lights that are red when you arrive
 
+    /// The roads and traffic lights along a route, and the country (for its default speed limits).
+    struct Road { var data: OSMRoadData; var country: String? }
+
+    /// Road data for a route that was driven before, from the cache: no network needed.
+    @MainActor static func cachedRoad(along route: [CLLocationCoordinate2D]) async -> Road? {
+        guard route.count >= 2, let data = OSMRoadData.cached(along: route) else { return nil }
+        let country = await countryCode(at: route[route.count / 2])
+        return Road(data: data, country: country)
+    }
+
+    /// Downloads the road data for a route. nil if no server could provide it.
+    @MainActor static func loadRoad(along route: [CLLocationCoordinate2D], log: (String) -> Void) async -> Road? {
+        guard route.count >= 2 else { return nil }
+        async let code = countryCode(at: route[route.count / 2])
+        do {
+            let data = try await OSMRoadData.fetch(along: route)
+            let country = await code
+            log("Road data: \(data.ways.count) roads, \(data.signals.count) traffic lights, country \(country ?? "unknown").")
+            return Road(data: data, country: country)
+        } catch {
+            if !Task.isCancelled { log("Road data unavailable (\(error.localizedDescription)).") }
+            return nil
+        }
+    }
+
     /// - Parameters:
     ///   - limits: follow speed limits (OpenStreetMap, plus the country's default limits) instead of `fixedKmh`.
     ///   - lights: wait at some traffic lights along the way.
-    ///   - fallbackKmh: Apple's average speed for the route, used only if no road data can be loaded.
+    ///   - fallbackKmh: Apple's average speed for the route, used when there is no road data.
+    ///   - road: the road data, or nil to use estimates (cruising speed, lights at sharp turns).
     @MainActor static func make(route: [CLLocationCoordinate2D], drive: Bool, fixedKmh: Double,
                                 limits: Bool, lights: Bool, fallbackKmh: Double?,
-                                log: (String) -> Void) async -> DriveProfile {
+                                road roadInfo: Road?, log: (String) -> Void) -> DriveProfile {
         let fixed = fixedKmh / 3.6
         // Walking, or driving at a set speed without lights: constant speed.
         guard drive, route.count >= 2, limits || lights else {
             return constant(route, fixed, builtKmh: fixedKmh)
         }
-
-        var road: OSMRoadData?
-        var country: String?
-        do {
-            async let code = countryCode(at: route[route.count / 2])
-            road = try await OSMRoadData.fetch(along: route)
-            country = await code
-            log("Road data: \(road!.ways.count) roads, \(road!.signals.count) traffic lights, country \(country ?? "unknown").")
-        } catch {
-            log("Road data unavailable (\(error.localizedDescription)).")
-        }
-        let rules = SpeedRules(country: country)
+        let road = roadInfo?.data
+        let rules = SpeedRules(country: roadInfo?.country)
 
         // 1. Densify to ≤20 m pieces so speed can change along long straight segments.
         var pts: [CLLocationCoordinate2D] = [route[0]]
@@ -138,7 +155,7 @@ enum DriveProfileBuilder {
                 }
             } else {
                 pieceLimit = .init(repeating: cruise(fallbackKmh), count: pts.count - 1)
-                log("No speed limits available; driving at about \(Int(cruise(fallbackKmh) * 3.6)) km/h.")
+                log("Estimated speeds: about \(Int(cruise(fallbackKmh) * 3.6)) km/h.")
             }
             // Drivers hover just under the limit; vary it slowly so it doesn't look robotic.
             var f = 0.98
@@ -211,7 +228,7 @@ enum DriveProfileBuilder {
         min(max((averageKmh ?? 40) * 1.35, 50), 110) / 3.6
     }
 
-    @MainActor private static func countryCode(at c: CLLocationCoordinate2D) async -> String? {
+    @MainActor static func countryCode(at c: CLLocationCoordinate2D) async -> String? {
         try? await CLGeocoder().reverseGeocodeLocation(CLLocation(latitude: c.latitude, longitude: c.longitude))
             .first?.isoCountryCode
     }
@@ -388,8 +405,51 @@ struct OSMRoadData {
         "https://overpass.private.coffee/api/interpreter",
     ].compactMap(URL.init(string:))
 
+    struct Failure: LocalizedError {
+        let message: String
+        init(_ message: String) { self.message = message }
+        var errorDescription: String? { message }
+    }
+
     /// Downloads the roads and traffic signals along the route, in pieces of up to 40 km.
+    /// Pieces downloaded before (in the last 30 days) come from the cache.
     static func fetch(along route: [CLLocationCoordinate2D]) async throws -> OSMRoadData {
+        var parts: [OSMRoadData] = []
+        for query in queries(along: route) {
+            if let data = RoadCache.read(query), let part = try? parse(data) {
+                parts.append(part)
+            } else {
+                let (data, part) = try await download(query)
+                RoadCache.write(query, data)
+                parts.append(part)
+            }
+        }
+        return merge(parts)
+    }
+
+    /// The whole route from the cache, or nil if any piece of it isn't there.
+    static func cached(along route: [CLLocationCoordinate2D]) -> OSMRoadData? {
+        var parts: [OSMRoadData] = []
+        for query in queries(along: route) {
+            guard let data = RoadCache.read(query), let part = try? parse(data) else { return nil }
+            parts.append(part)
+        }
+        return parts.isEmpty ? nil : merge(parts)
+    }
+
+    private static func merge(_ parts: [OSMRoadData]) -> OSMRoadData {
+        var out = OSMRoadData(ways: [], signals: [])
+        var seen = Set<Int64>()
+        for part in parts {
+            for w in part.ways where seen.insert(w.id).inserted { out.ways.append(w) }
+            out.signals += part.signals
+        }
+        return out
+    }
+
+    /// One Overpass query per piece of the route (up to 40 km each).
+    private static func queries(along route: [CLLocationCoordinate2D]) -> [String] {
+        guard route.count >= 2 else { return [] }
         let line = simplify(route, tolerance: 8)
         var chunks: [[CLLocationCoordinate2D]] = [[line[0]]]
         var length = 0.0
@@ -398,55 +458,64 @@ struct OSMRoadData {
             chunks[chunks.count - 1].append(b)
             if length > 40_000 { chunks.append([b]); length = 0 }
         }
-        chunks = chunks.filter { $0.count >= 2 }
-
-        var out = OSMRoadData(ways: [], signals: [])
-        var seen = Set<Int64>()
-        for chunk in chunks {
-            let part = try await fetchChunk(chunk)
-            for w in part.ways where seen.insert(w.id).inserted { out.ways.append(w) }
-            out.signals += part.signals
+        let roads = "motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|road|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link"
+        return chunks.filter { $0.count >= 2 }.map { chunk in
+            let coords = chunk.map { String(format: "%.6f,%.6f", $0.latitude, $0.longitude) }.joined(separator: ",")
+            return """
+            [out:json][timeout:60];
+            (way(around:30,\(coords))["highway"~"^(\(roads))$"];
+             node(around:30,\(coords))["highway"="traffic_signals"];);
+            out geom;
+            """
         }
-        return out
     }
 
-    private static func fetchChunk(_ line: [CLLocationCoordinate2D]) async throws -> OSMRoadData {
-        let coords = line.map { String(format: "%.6f,%.6f", $0.latitude, $0.longitude) }.joined(separator: ",")
-        let roads = "motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|road|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link"
-        let query = """
-        [out:json][timeout:30];
-        (way(around:30,\(coords))["highway"~"^(\(roads))$"];
-         node(around:30,\(coords))["highway"="traffic_signals"];);
-        out geom;
-        """
+    /// The public servers are often busy: the main one turns queries away ("at capacity") or takes
+    /// 30–40 s to answer, and the mirrors come and go. So go round them several times, waiting
+    /// longer each round. The drive doesn't wait for this; it runs on estimates meanwhile.
+    private static func download(_ query: String) async throws -> (Data, OSMRoadData) {
         var allowed = CharacterSet.alphanumerics; allowed.insert(charactersIn: "-._~")
         let body = ("data=" + (query.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")).data(using: .utf8)
-
         var failures: [String] = []
-        for url in endpoints {
-            var req = URLRequest(url: url, timeoutInterval: 35)
-            req.httpMethod = "POST"
-            req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-            req.setValue("WanderPort/1.1", forHTTPHeaderField: "User-Agent")
-            req.httpBody = body
-            do {
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
-                    throw NSError(domain: "Overpass", code: h.statusCode,
-                                  userInfo: [NSLocalizedDescriptionKey: "\(url.host ?? "server") returned \(h.statusCode)"])
+        for pause in [0, 5, 10, 20, 40] {
+            if pause > 0 { try await Task.sleep(nanoseconds: UInt64(pause) * 1_000_000_000) }
+            failures = []
+            for url in endpoints {
+                try Task.checkCancellation()
+                var req = URLRequest(url: url, timeoutInterval: 90)
+                req.httpMethod = "POST"
+                req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+                req.setValue("WanderPort/1.1", forHTTPHeaderField: "User-Agent")
+                req.httpBody = body
+                do {
+                    let (data, resp) = try await URLSession.shared.data(for: req)
+                    let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    guard status == 200 else {
+                        throw Failure(status == 429 || status >= 500 ? "busy (\(status))" : "error \(status)")
+                    }
+                    let part = try parse(data)
+                    guard !part.ways.isEmpty else { throw Failure("no roads in the answer") }
+                    return (data, part)
+                } catch {
+                    try Task.checkCancellation()
+                    failures.append("\(url.host ?? "?"): \(error.localizedDescription)")
                 }
-                return try parse(data)
-            } catch {
-                failures.append("\(url.host ?? "?"): \(error.localizedDescription)")
             }
         }
-        throw NSError(domain: "Overpass", code: 1,
-                      userInfo: [NSLocalizedDescriptionKey: failures.joined(separator: "; ")])
+        throw Failure(failures.joined(separator: "; "))
     }
 
+    /// Reads an Overpass answer. Servers in trouble answer with an error page, or with JSON that
+    /// carries a "remark" about a runtime error and only part of the data.
     static func parse(_ data: Data) throws -> OSMRoadData {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let elements = root["elements"] as? [[String: Any]] else { return .init(ways: [], signals: []) }
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let elements = root["elements"] as? [[String: Any]] else {
+            let text = String(decoding: data.prefix(4000), as: UTF8.self)
+            throw Failure(text.contains("runtime error") ? "server error" : "unreadable answer")
+        }
+        if let remark = root["remark"] as? String, remark.localizedCaseInsensitiveContains("error") {
+            throw Failure(remark.localizedCaseInsensitiveContains("timed out") ? "query timed out" : "server error")
+        }
         var ways: [Way] = [], signals: [CLLocationCoordinate2D] = []
         for e in elements {
             let tags = e["tags"] as? [String: String] ?? [:]
@@ -486,6 +555,44 @@ struct OSMRoadData {
             if worst > tolerance { keep[at] = true; stack.append((a, at)); stack.append((at, b)) }
         }
         return pts.indices.filter { keep[$0] }.map { pts[$0] }
+    }
+}
+
+/// Road data downloaded before, so a route driven again needs no network. Kept for 30 days in
+/// the app's Caches folder (which iOS may also clear when space runs low).
+enum RoadCache {
+    static let maxAge: TimeInterval = 30 * 86_400
+
+    private static var folder: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("RoadData", isDirectory: true)
+    }
+
+    private static func file(_ query: String) -> URL {
+        let name = SHA256.hash(data: Data(query.utf8)).map { String(format: "%02x", $0) }.joined()
+        return folder.appendingPathComponent(name + ".json")
+    }
+
+    private static func age(_ url: URL) -> TimeInterval? {
+        guard let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        else { return nil }
+        return Date().timeIntervalSince(date)
+    }
+
+    static func read(_ query: String) -> Data? {
+        let url = file(query)
+        guard let a = age(url), a < maxAge else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    static func write(_ query: String, _ data: Data) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? data.write(to: file(query), options: .atomic)
+        for old in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        where (age(old) ?? 0) > maxAge {
+            try? fm.removeItem(at: old)
+        }
     }
 }
 

@@ -216,7 +216,6 @@ struct ControlPanel: View {
 
     private var routeSummary: String {
         if state.isPlaying {
-            if state.preparing { return "Loading speed limits and traffic lights…" }
             let left = max(state.routeTotal - state.travelled, 0)
             let secs = state.secondsLeft
             let arrive = Date().addingTimeInterval(secs).formatted(date: .omitted, time: .shortened)

@@ -89,11 +89,15 @@ On iOS 16, set LocalDevVPN's **Tunnel IP** to `10.7.1.1/32` and **Device IP** to
 
 ## How speed limits work
 
-OpenStreetMap stores posted limits on roads as `maxspeed` tags (for example `50`, `30 mph` or `LV:urban`). Before a drive starts, WanderPort asks the public Overpass API for the roads and traffic signals along the route. It tries three servers in turn and splits long trips into pieces.
+OpenStreetMap stores posted limits on roads as `maxspeed` tags (for example `50`, `30 mph` or `LV:urban`). When a drive starts, WanderPort asks the public Overpass API for the roads and traffic signals along the route, splitting long trips into pieces.
+
+The public servers are often busy: the main one can turn queries away or take 30–40 seconds to answer. So the drive doesn't wait. It starts straight away at estimated speeds, and switches to the real limits and traffic lights as soon as the data arrives ("Speed limits loaded"). Meanwhile WanderPort keeps trying the servers, waiting longer between rounds, for a couple of minutes.
+
+Road data is kept on the phone for 30 days, so a route you drive again has its limits from the start.
 
 Each part of the route is matched to the road it runs along, in the direction of travel. Roads without a tag get the country's default for that kind of road. Inside built‑up areas that's the urban limit, which on many roads is the only limit there is.
 
-If no road data can be loaded at all, the drive uses a cruising speed based on Apple's own estimate for the trip, and WanderPort tells you.
+If no road data can be loaded at all, the drive keeps a cruising speed based on Apple's own estimate for the trip, and WanderPort tells you ("Speed limits unavailable, using estimates").
 
 ## How it works
 
@@ -115,7 +119,7 @@ If a build fails, the log is published as the `ci-log` release (`ci-log-pc` for 
 | “Start lockdown session failed” | The pairing file is for another device, or iOS invalidated it (an iOS update, or “Reset Location & Privacy”). Pair again with WanderPort PC. |
 | “Developer image is not mounted and could not be downloaded” | The first connect after a reboot needs internet to fetch the image once. Connect to Wi‑Fi and reconnect. |
 | “Start location service failed” | Developer Mode is off, or the developer image didn't mount. Check the log in Settings → Advanced. |
-| A drive seems slow | Look at the log for “Speed limits matched on …%”. Roads without data in OpenStreetMap use the country default. If the road data couldn't load, WanderPort says so when the drive starts. |
+| A drive seems slow | Look at the log for “Speed limits matched on …%”. Roads without data in OpenStreetMap use the country default. If the road data couldn't load, WanderPort says so, and the log (Settings → Advanced) shows what each server answered. The servers are sometimes overloaded for a while; try again later. |
 | The location stays after Stop | WanderPort clears it again on a fresh connection if the iPhone still reports it. If it still sticks, restart the iPhone. |
 | WanderPort stopped opening | The 7‑day signing ran out. Open WanderPort PC and install again, or save your Apple ID in Settings → Signing so it renews itself. |
 
@@ -123,7 +127,7 @@ If a build fails, the log is published as the `ci-log` release (`ci-log-pc` for 
 
 - No account, analytics or tracking.
 - Your Apple ID password is kept in the iPhone's keychain and used only to sign in to Apple to renew signing. Sign‑in uses iLoader's anisette server (`ani.iloader.app`), as iLoader does.
-- For speed limits, the route's shape is sent to public Overpass API servers. For directions and place names, it is sent to Apple Maps.
+- For speed limits, the route's shape is sent to public Overpass API servers. The answers are cached on the phone for 30 days. For directions and place names, it is sent to Apple Maps.
 
 ## Credits
 

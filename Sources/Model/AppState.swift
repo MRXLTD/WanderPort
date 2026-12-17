@@ -100,7 +100,10 @@ final class AppState: ObservableObject {
     private var driftCenter: CLLocationCoordinate2D?
     private var driftTask: Task<Void, Never>?
     private var skipLight = false
-    @Published var preparing = false      // loading road data before playback
+    /// The background road-data download's result for the playing route (nil: still loading).
+    private enum RoadLoad { case loaded(DriveProfileBuilder.Road), failed }
+    private var roadLoad: RoadLoad?
+    private var roadTask: Task<Void, Never>?
     @Published var isBuilding = false
     @Published var isPlaying = false
     @Published var isPaused = false
@@ -600,7 +603,9 @@ final class AppState: ObservableObject {
         playTask?.cancel(); playTask = nil
         isPlaying = false; isPaused = false
         following = false
-        redLight = nil; preparing = false; currentKmh = 0
+        redLight = nil; currentKmh = 0
+        // Cancelled here, not later, so a late answer can't reach the next route.
+        roadTask?.cancel(); roadTask = nil; roadLoad = nil
         updateKeeper()
     }
 
@@ -610,21 +615,43 @@ final class AppState: ObservableObject {
     /// separately and never makes the car jump.
     private func runRoute(_ route: [CLLocationCoordinate2D]) async {
         let drive = routeStyle == .drive
-        if drive && (followLimits || trafficLights) { preparing = true }
+        let limits = drive && followLimits, lights = drive && trafficLights
         let fallback = routeETA.flatMap { eta in eta > 0 ? RouteMath.length(route) / eta * 3.6 : nil }
-        let profile = await DriveProfileBuilder.make(route: route, drive: drive, fixedKmh: speedKmh,
-                                                     limits: drive && followLimits, lights: drive && trafficLights,
-                                                     fallbackKmh: fallback, log: { [weak self] in self?.note($0) })
-        preparing = false
-        if Task.isCancelled { return }
-        if drive && followLimits && !profile.usedRoadData {
-            flash("Speed limits unavailable, using estimates", icon: "exclamationmark.triangle.fill", tint: .orange)
+        func build(_ road: DriveProfileBuilder.Road?, log: (String) -> Void) -> DriveProfile {
+            DriveProfileBuilder.make(route: route, drive: drive, fixedKmh: speedKmh, limits: limits, lights: lights,
+                                     fallbackKmh: fallback, road: road, log: log)
         }
-        let total = max(profile.total, 1)
+
+        var profile: DriveProfile
+        var loader: Task<Void, Never>?
+        roadTask?.cancel(); roadLoad = nil
+        if (limits || lights), let cached = await DriveProfileBuilder.cachedRoad(along: route) {
+            // Driven before: the road data is in the cache, no waiting.
+            note("Road data from the cache: \(cached.data.ways.count) roads, \(cached.data.signals.count) traffic lights.")
+            profile = build(cached, log: { [weak self] in self?.note($0) })
+        } else {
+            // Start straight away at estimated speeds; switch to the real limits when OpenStreetMap
+            // answers. Its servers are often busy, so that can take a minute or more.
+            profile = build(nil, log: { _ in })
+            if limits || lights {
+                note("Loading road data; estimated speeds until it arrives.")
+                loader = Task { [weak self] in
+                    let road = await DriveProfileBuilder.loadRoad(along: route, log: { self?.note($0) })
+                    guard !Task.isCancelled else { return }
+                    if let road { self?.roadLoad = .loaded(road) } else { self?.roadLoad = .failed }
+                }
+                roadTask = loader
+            }
+        }
+        defer { loader?.cancel() }
+        if Task.isCancelled { return }
+
+        var total = max(profile.total, 1)
         routeTotal = total
         travelled = 0
         var nextStop = 0
         var last = Date()
+        var speed = 0.0   // m/s, changes gradually
 
         func timeLeft() -> Double {
             profile.drivingSecondsLeft(from: travelled, currentKmh: speedKmh)
@@ -636,6 +663,22 @@ final class AppState: ObservableObject {
             if isPaused {
                 while isPaused { try? await Task.sleep(nanoseconds: 250_000_000); if Task.isCancelled { return } }
                 last = Date()
+            }
+            if let result = roadLoad {
+                roadLoad = nil
+                switch result {
+                case .loaded(let road):
+                    profile = build(road, log: { [weak self] in self?.note($0) })
+                    total = max(profile.total, 1)
+                    routeTotal = total
+                    nextStop = profile.stops.firstIndex { $0.at > travelled + 1 } ?? profile.stops.count
+                    if limits { flash("Speed limits loaded", icon: "speedometer") }
+                    else { flash("Traffic lights loaded", icon: "checkmark.circle.fill") }
+                case .failed:
+                    if limits {
+                        flash("Speed limits unavailable, using estimates", icon: "exclamationmark.triangle.fill", tint: .orange)
+                    }
+                }
             }
             let (c, heading) = profile.position(at: travelled)
             if !(await send(c)) {
@@ -651,7 +694,7 @@ final class AppState: ObservableObject {
                 var wait = Int(profile.stops[nextStop].seconds)
                 nextStop += 1
                 skipLight = false
-                currentKmh = 0
+                currentKmh = 0; speed = 0
                 while wait > 0 && !skipLight {
                     redLight = wait
                     secondsLeft = timeLeft()
@@ -669,9 +712,11 @@ final class AppState: ObservableObject {
             let dt = min(now.timeIntervalSince(last), 5)   // cap: after the app was suspended, don't leap
             last = now
             guard !isPaused else { continue }
-            let v = max(profile.speed(at: travelled, currentKmh: speedKmh), 1.0)
-            currentKmh = v * 3.6
-            var next = travelled + v * dt
+            // Speed changes gradually, also when the limits arrive or the speed setting changes mid-route.
+            let target = max(profile.speed(at: travelled, currentKmh: speedKmh), 1.0)
+            speed = min(max(target, speed - 3.5 * dt), speed + 2.5 * dt)
+            currentKmh = speed * 3.6
+            var next = travelled + speed * dt
             if nextStop < profile.stops.count { next = min(next, profile.stops[nextStop].at) }
             travelled = min(next, total)
         }
