@@ -246,7 +246,7 @@ enum DriveProfileBuilder {
                     }
                 }
             }
-            guard let (_, i) = hit else { continue }
+            guard let i = hit?.1 else { continue }
             // A road running along the route is the route itself, not a side road.
             let routeBearing = RouteMath.bearing(pts[max(i - 1, 0)], pts[min(i + 1, pts.count - 1)])
             var along = false
@@ -475,7 +475,8 @@ struct OSMRoadData {
         var keep = [Bool](repeating: false, count: pts.count)
         keep[0] = true; keep[pts.count - 1] = true
         var stack = [(0, pts.count - 1)]
-        while let (a, b) = stack.popLast() {
+        while let range = stack.popLast() {
+            let (a, b) = range
             guard b > a + 1 else { continue }
             var worst = 0.0, at = a
             for i in (a + 1)..<b {

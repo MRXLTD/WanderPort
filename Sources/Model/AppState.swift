@@ -37,7 +37,7 @@ final class AppState: ObservableObject {
     @Published var distanceUnit = DistanceUnit(rawValue: UserDefaults.standard.string(forKey: "distanceUnit") ?? "") ?? .km {
         didSet { UserDefaults.standard.set(distanceUnit.rawValue, forKey: "distanceUnit") }
     }
-    var units: Units { Units(speed: speedUnit, distance: distanceUnit) }
+    var units: Units { Units(speedUnit: speedUnit, distanceUnit: distanceUnit) }
 
     @Published var busyText: String?   // e.g. "Downloading developer image…"
     @Published var filesVersion = 0 // bumps when an imported file changes, to refresh Setup

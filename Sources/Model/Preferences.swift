@@ -6,7 +6,7 @@ enum SpeedUnit: String, CaseIterable, Identifiable {
     case mph = "mph"
     var id: String { rawValue }
     /// km/h in one of this unit.
-    var kmh: Double { self == .kmh ? 1 : 1.609344 }
+    var factor: Double { self == .kmh ? 1 : 1.609344 }
 }
 
 enum DistanceUnit: String, CaseIterable, Identifiable {
@@ -31,15 +31,15 @@ enum Appearance: String, CaseIterable, Identifiable {
 
 /// Formats speeds and distances in the units chosen in Preferences.
 struct Units {
-    var speed: SpeedUnit
-    var distance: DistanceUnit
+    var speedUnit: SpeedUnit
+    var distanceUnit: DistanceUnit
 
     /// "50 km/h" / "31 mph"
-    func speed(_ kmh: Double) -> String { "\(Int((kmh / speed.kmh).rounded())) \(speed.rawValue)" }
+    func speed(_ kmh: Double) -> String { "\(Int((kmh / speedUnit.factor).rounded())) \(speedUnit.rawValue)" }
 
     /// "350 m", "3.2 km" / "800 ft", "2.1 mi"
     func distance(_ metres: Double) -> String {
-        switch distance {
+        switch distanceUnit {
         case .km:
             if metres < 1000 { return "\(Int(metres.rounded())) m" }
             return String(format: metres < 10_000 ? "%.1f km" : "%.0f km", metres / 1000)

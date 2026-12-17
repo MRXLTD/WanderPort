@@ -200,7 +200,7 @@ struct ControlPanel: View {
 
     /// The slider works in the chosen unit; the speed is kept in km/h.
     private var speedBinding: Binding<Double> {
-        let f = state.speedUnit.kmh
+        let f = state.speedUnit.factor
         return Binding(
             get: { min(max((state.speedKmh / f).rounded(), speedRange.lowerBound), speedRange.upperBound) },
             set: { state.speedKmh = $0 * f }
