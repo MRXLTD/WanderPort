@@ -126,7 +126,7 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then echo "take=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
           git fetch --quiet --no-tags --depth=50 origin main || true
-          CHANGED=$(git diff --name-only "${{ github.event.before }}" HEAD -- Sources/UI Sources/Model Resources 2>/dev/null || echo unknown)
+          CHANGED=$(git diff --name-only "${{ github.event.before }}" HEAD -- Sources/UI Sources/Model Resources .github/workflows/build.yml 2>/dev/null || echo unknown)
           echo "$CHANGED"
           if [ -n "$CHANGED" ]; then echo "take=yes" >> "$GITHUB_OUTPUT"; else echo "take=no" >> "$GITHUB_OUTPUT"; fi
 
@@ -138,7 +138,7 @@ jobs:
           # Demo scenes never talk to a device, so empty stand-ins replace the native library.
           grep -rhoE '[a-z][a-z0-9_]*\(' Sources --include=*.swift | tr -d '(' | sort -u > used.txt
           cat Vendor/include/idevice.h Native/wanderport_native.h Sources/Bridge/WanderPort-Bridging-Header.h \
-            | sed -nE 's/^[A-Za-z][^(]*[ *]([a-z_][a-z0-9_]*)\(.*/\1/p' | sort -u > declared.txt
+            | sed -nE 's/^[[:space:]]*[A-Za-z][^(]*[ *]([a-z_][a-z0-9_]*)\(.*/\1/p' | grep '_' | sort -u > declared.txt
           comm -12 used.txt declared.txt > stubs.txt
           echo "$(wc -l < stubs.txt | tr -d ' ') native functions stubbed"
           while read -r f; do echo "void *$f(void) { return 0; }"; done < stubs.txt > stub.c
