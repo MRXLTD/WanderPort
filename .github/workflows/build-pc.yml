@@ -30,7 +30,8 @@ jobs:
         working-directory: PC
         run: |
           set -o pipefail
-          cargo build --release 2>&1 | tee ../cargo.log
+          # The build number goes into the program, for its update check.
+          WP_BUILD=${{ github.run_number }} cargo build --release 2>&1 | tee ../cargo.log
           cp target/release/WanderPortPC.exe ../WanderPortPC.exe
 
       - name: Publish build log on failure

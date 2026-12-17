@@ -62,6 +62,14 @@ struct SigningPage: View {
                         Spacer()
                         Text(signing.appleID).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
+                    if signing.verifiedOnPC {
+                        HStack {
+                            Text("Sign-in")
+                            Spacer()
+                            Label("Verified on WanderPort PC", systemImage: "checkmark.seal.fill")
+                                .foregroundStyle(.secondary).labelStyle(.titleAndIcon)
+                        }
+                    }
                     if let team = signing.appIdentifier?.split(separator: ".").first {
                         HStack {
                             Text("Team")

@@ -1,5 +1,6 @@
+//! Step 3: sign in to Apple (with the verification code, if Apple asks for one).
 //! Step 4: download the newest WanderPort from GitHub, sign it with the Apple ID, install it,
-//! then hand the app its pairing file (and the Apple ID, if wanted).
+//! then hand the app its pairing file (and the Apple ID with the verified sign-in, if wanted).
 
 use std::{path::PathBuf, sync::mpsc};
 
@@ -27,25 +28,84 @@ fn data_dir() -> PathBuf {
     base.join("WanderPortPC")
 }
 
-fn http() -> reqwest::Client {
+pub fn http() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent("WanderPortPC")
         .build()
         .expect("http client")
 }
 
-/// Name of the newest build ("WanderPort 1.1 (build 27)"), shown before installing.
-pub async fn check_latest(hub: Hub) {
-    if let Ok(title) = latest_title().await {
-        hub.with(|s| s.latest = Some(title));
-    }
+/// The anisette identity this PC signs in with (the "computer" Apple remembers once a
+/// verification code was entered), as isideload stores it.
+pub fn anisette_state() -> Option<Vec<u8>> {
+    std::fs::read(data_dir().join("anisette").join("ani_state")).ok()
 }
 
-async fn latest_title() -> Result<String, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/latest");
-    let text = http().get(url).send().await.map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())?;
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    v["name"].as_str().map(str::to_string).ok_or_else(|| "no release".into())
+/// Signs in to Apple, asking for the verification code in the window when Apple wants one.
+/// The identity is kept in the data folder, so after one code, later sign-ins with it (here, or
+/// in WanderPort on the iPhone once it has a copy) need none.
+async fn login(hub: &Hub, apple_id: &str, password: &str) -> Result<AppleAccount, String> {
+    let anisette = RemoteV3AnisetteProvider::default_provider()
+        .map_err(|e| format!("Couldn't reach the sign-in helper: {e}"))?
+        .set_storage(Box::new(FsStorage::new(data_dir().join("anisette"))));
+
+    let h = hub.clone();
+    let two_factor = move |p: TwoFactorCallbackParams| {
+        let hub = h.clone();
+        async move {
+            let (tx, rx) = mpsc::channel();
+            hub.with(|s| {
+                s.stage = "Waiting for the verification code…".into();
+                s.code_prompt = Some(CodePrompt { sms: p.sms, error: p.last_error.clone(), code: String::new(), reply: tx });
+            });
+            let code = tokio::task::spawn_blocking(move || rx.recv().ok().flatten()).await.ok().flatten();
+            hub.with(|s| {
+                s.code_prompt = None;
+                s.stage = "Signing in to Apple…".into();
+            });
+            Ok::<_, rootcause::Report>(match code {
+                Some(c) => TwoFactorCallbackResponse::SubmitCode(c),
+                None => TwoFactorCallbackResponse::Abort,
+            })
+        }
+    };
+
+    AppleAccount::builder(apple_id)
+        .anisette_provider(anisette)
+        .login(password, two_factor)
+        .await
+        .map_err(|e| format!("Apple ID sign-in failed: {e}"))
+}
+
+/// Step 3: signs in as soon as the Apple ID is entered, so the verification code is asked for
+/// here rather than in the middle of installing, or later in the app.
+pub async fn sign_in(hub: Hub, apple_id: String, password: String) {
+    hub.with(|s| {
+        s.signin_busy = true;
+        s.signin_result = None;
+        s.signed_in = None;
+        s.stage = "Signing in to Apple…".into();
+    });
+    let result = async {
+        let mut account = login(&hub, &apple_id, &password).await?;
+        let _dev = DeveloperSession::from_account(&mut account)
+            .await
+            .map_err(|e| format!("Apple developer sign-in failed: {e}"))?;
+        Ok::<(), String>(())
+    }
+    .await;
+    hub.with(|s| {
+        s.signin_busy = false;
+        s.stage.clear();
+        s.code_prompt = None;
+        match result {
+            Ok(()) => {
+                s.signed_in = Some(apple_id.clone());
+                s.signin_result = Some(Outcome::Ok("Signed in".into()));
+            }
+            Err(e) => s.signin_result = Some(Outcome::Err(e)),
+        }
+    });
 }
 
 fn stage(hub: &Hub, text: &str, progress: Option<f32>) {
@@ -69,6 +129,7 @@ pub async fn run(hub: Hub, udid: String, apple_id: String, password: String, sen
         s.progress = None;
         s.code_prompt = None;
         s.cert_prompt = None;
+        s.app_recheck = true;
         s.result = Some(match result {
             Ok(msg) => Outcome::Ok(msg),
             Err(e) => Outcome::Err(e),
@@ -79,43 +140,15 @@ pub async fn run(hub: Hub, udid: String, apple_id: String, password: String, sen
 async fn install(hub: &Hub, udid: &str, apple_id: &str, password: &str, send_account: bool) -> Result<String, String> {
     // 1. Newest build from GitHub.
     stage(hub, "Checking GitHub for the newest WanderPort…", None);
-    let title = latest_title().await.unwrap_or_else(|_| "WanderPort".into());
+    let title = crate::update::release_title("latest").await.unwrap_or_else(|_| "WanderPort".into());
     hub.with(|s| s.latest = Some(title.clone()));
     let ipa = download(hub, &title).await?;
 
-    // 2. Apple ID.
+    // 2. Apple ID. Step 3 signed in with this identity already, so Apple doesn't ask for a code
+    // again (if it does, the code box shows up here).
     stage(hub, "Signing in to Apple…", None);
     let store = data_dir();
-    let anisette = RemoteV3AnisetteProvider::default_provider()
-        .map_err(|e| format!("Couldn't reach the sign-in helper: {e}"))?
-        .set_storage(Box::new(FsStorage::new(store.join("anisette"))));
-
-    let h = hub.clone();
-    let two_factor = move |p: TwoFactorCallbackParams| {
-        let hub = h.clone();
-        async move {
-            let (tx, rx) = mpsc::channel();
-            hub.with(|s| {
-                s.stage = "Waiting for the verification code…".into();
-                s.code_prompt = Some(CodePrompt { sms: p.sms, error: p.last_error.clone(), code: String::new(), reply: tx });
-            });
-            let code = tokio::task::spawn_blocking(move || rx.recv().ok().flatten()).await.ok().flatten();
-            hub.with(|s| {
-                s.code_prompt = None;
-                s.stage = "Signing in to Apple…".into();
-            });
-            Ok::<_, rootcause::Report>(match code {
-                Some(c) => TwoFactorCallbackResponse::SubmitCode(c),
-                None => TwoFactorCallbackResponse::Abort,
-            })
-        }
-    };
-
-    let mut account = AppleAccount::builder(apple_id)
-        .anisette_provider(anisette)
-        .login(password, two_factor)
-        .await
-        .map_err(|e| format!("Apple ID sign-in failed: {e}"))?;
+    let mut account = login(hub, apple_id, password).await?;
     let dev = DeveloperSession::from_account(&mut account)
         .await
         .map_err(|e| format!("Apple developer sign-in failed: {e}"))?;
@@ -161,7 +194,7 @@ async fn install(hub: &Hub, udid: &str, apple_id: &str, password: &str, send_acc
         }
     }
     if send_account {
-        files.push((ACCOUNT_NAME, device::account_file(apple_id, password)));
+        files.push((ACCOUNT_NAME, device::account_file(apple_id, password, anisette_state())));
     }
     if !files.is_empty() {
         // The freshly installed app may take a moment to register its container.
@@ -242,7 +275,7 @@ pub async fn send_files_only(hub: Hub, udid: String, account: Option<(String, St
         Some((u, bytes)) if u == udid => {
             let mut files: Vec<(&str, Vec<u8>)> = vec![(PAIRING_NAME, bytes)];
             if let Some((id, pw)) = &account {
-                files.push((ACCOUNT_NAME, device::account_file(id, pw)));
+                files.push((ACCOUNT_NAME, device::account_file(id, pw, anisette_state())));
             }
             device::send_to_app(&udid, &files).await
         }

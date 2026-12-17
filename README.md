@@ -56,6 +56,9 @@ Apps signed with a free Apple ID stop opening after 7 days. With your Apple ID s
 ### WanderPort PC (Windows)
 A small step‑by‑step Windows app that replaces sideloading tools: connect the iPhone over USB, pair, sign in with your Apple ID, and it installs the newest WanderPort from this repository. It then hands WanderPort its pairing file and Apple ID, so there's nothing to copy by hand.
 
+- **One verification code, on the PC.** Apple's code is asked for on the Apple ID step. WanderPort gets that verified sign‑in along with your Apple ID, so renewing its signing on the iPhone never asks for a code.
+- **Update checks.** When it opens, WanderPort PC checks GitHub for a newer version of itself (*Update and restart*) and compares the WanderPort on your iPhone with the newest build (*Update WanderPort*, which keeps your settings and favourites).
+
 ## What you need
 
 - An iPhone on iOS 16 with **Developer Mode** on (Settings → Privacy & Security → Developer Mode).
@@ -68,10 +71,10 @@ A small step‑by‑step Windows app that replaces sideloading tools: connect th
 ### With WanderPort PC (recommended)
 
 1. Download **WanderPortPC.exe** from the [`pc` release](../../releases/tag/pc) and run it.
-2. Follow the screens: **Connect** (USB cable, unlock the iPhone, tap Trust) → **Pair** → **Apple ID** → **Install**.
+2. Follow the screens: **Connect** (USB cable, unlock the iPhone, tap Trust) → **Pair** → **Apple ID** (enter the verification code Apple sends, if asked) → **Install**.
 3. On the iPhone, if asked: trust your Apple ID under Settings → General → VPN & Device Management.
 
-WanderPort PC always installs the newest build. It never saves your password; its sign‑in and signing files are kept under `%APPDATA%\WanderPortPC`.
+WanderPort PC always installs the newest build, and keeps itself up to date. It never saves your password. Its sign‑in identity (the "computer" Apple remembers after the code) and signing files are kept under `%APPDATA%\WanderPortPC`; WanderPort on the iPhone gets a copy of the identity, so Apple treats its sign‑ins as coming from the same, already verified, computer.
 
 ### With another sideloader
 
@@ -121,7 +124,7 @@ If a build fails, the log is published as the `ci-log` release (`ci-log-pc` for 
 | “Start location service failed” | Developer Mode is off, or the developer image didn't mount. Check the log in Settings → Advanced. |
 | A drive seems slow | Look at the log for “Speed limits matched on …%”. Roads without data in OpenStreetMap use the country default. If the road data couldn't load, WanderPort says so, and the log (Settings → Advanced) shows what each server answered. The servers are sometimes overloaded for a while; try again later. |
 | The location stays after Stop | WanderPort clears it again on a fresh connection if the iPhone still reports it. If it still sticks, restart the iPhone. |
-| WanderPort stopped opening | The 7‑day signing ran out. Open WanderPort PC and install again, or save your Apple ID in Settings → Signing so it renews itself. |
+| WanderPort stopped opening | The 7‑day signing ran out. Open WanderPort PC and install again (*Update WanderPort* keeps your data). Installed with WanderPort PC and *Also give it to WanderPort* on, it renews itself without a code. |
 
 ## Privacy
 

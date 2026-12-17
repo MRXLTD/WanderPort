@@ -14,8 +14,27 @@ use idevice::{
 
 use crate::{Device, Hub, LABEL, Outcome, Service};
 
-/// Keeps the device list current (the Apple Mobile Device Service tells us what is plugged in).
+/// The WanderPort installed on the iPhone.
+#[derive(Clone)]
+pub struct AppInfo {
+    pub version: String,
+    pub build: Option<u32>,
+}
+
+impl AppInfo {
+    /// "1.1 (build 44)"
+    pub fn label(&self) -> String {
+        match self.build {
+            Some(b) => format!("{} (build {b})", self.version),
+            None => self.version.clone(),
+        }
+    }
+}
+
+/// Keeps the device list current (the Apple Mobile Device Service tells us what is plugged in),
+/// and which WanderPort the selected iPhone has.
 pub async fn watch(hub: Hub) {
+    let mut last_app_check: Option<(String, std::time::Instant)> = None;
     loop {
         match list().await {
             Err(_) => hub.with(|s| {
@@ -40,6 +59,27 @@ pub async fn watch(hub: Hub) {
                         s.selected = s.devices.first().map(|d| d.udid.clone());
                     }
                 });
+            }
+        }
+
+        // Which WanderPort the selected iPhone has, for the update notice. Needs the iPhone to
+        // trust this PC; until then it fails quietly and is tried again.
+        let (selected, recheck) = hub.with(|s| {
+            if s.busy { (None, false) } else { (s.selected.clone(), std::mem::take(&mut s.app_recheck)) }
+        });
+        if let Some(udid) = selected {
+            let due = recheck
+                || match &last_app_check {
+                    Some((u, t)) => u != &udid || t.elapsed() > Duration::from_secs(30),
+                    None => true,
+                };
+            if due {
+                last_app_check = Some((udid.clone(), std::time::Instant::now()));
+                if let Ok(p) = provider(&udid).await {
+                    if let Ok(Ok(info)) = tokio::time::timeout(Duration::from_secs(8), installed_app(&p)).await {
+                        hub.with(|s| s.app = Some((udid.clone(), info)));
+                    }
+                }
             }
         }
         tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -108,6 +148,7 @@ pub async fn pair(hub: Hub, udid: String) {
         match result {
             Ok(bytes) => {
                 s.pairing = Some((udid, bytes));
+                s.app_recheck = true;
                 s.pair_result = Some(Outcome::Ok("Paired".into()));
             }
             Err(e) => s.pair_result = Some(Outcome::Err(e)),
@@ -153,6 +194,22 @@ pub async fn find_wanderport(provider: &UsbmuxdProvider) -> Result<Option<String
     Ok(apps.into_iter().map(|(id, _)| id).find(|id| id.starts_with("com.local.wanderport")))
 }
 
+/// The installed WanderPort's version and build, if it is installed.
+pub async fn installed_app(provider: &UsbmuxdProvider) -> Result<Option<AppInfo>, String> {
+    let mut ip = InstallationProxyClient::connect(provider).await.map_err(|e| friendly(&e))?;
+    let apps = ip.get_apps(Some("User"), None).await.map_err(|e| friendly(&e))?;
+    Ok(apps.into_iter().find(|(id, _)| id.starts_with("com.local.wanderport")).map(|(_, info)| {
+        let text = |key: &str| -> String {
+            info.as_dictionary()
+                .and_then(|d| d.get(key))
+                .and_then(|v| v.as_string())
+                .unwrap_or_default()
+                .to_string()
+        };
+        AppInfo { version: text("CFBundleShortVersionString"), build: text("CFBundleVersion").trim().parse().ok() }
+    }))
+}
+
 /// Writes files into WanderPort's Documents folder; the app picks them up when it opens.
 pub async fn send_to_app(udid: &str, files: &[(&str, Vec<u8>)]) -> Result<(), String> {
     let provider = provider(udid).await?;
@@ -172,11 +229,16 @@ pub async fn send_to_app(udid: &str, files: &[(&str, Vec<u8>)]) -> Result<(), St
     Ok(())
 }
 
-/// The Apple ID hand-off file WanderPort reads once and moves into its keychain.
-pub fn account_file(apple_id: &str, password: &str) -> Vec<u8> {
+/// The Apple ID hand-off file WanderPort reads once and moves into its keychain. With it goes the
+/// anisette identity this PC signed in with: Apple verified it with a code, so the app's own
+/// sign-ins (renewing its signing) need none.
+pub fn account_file(apple_id: &str, password: &str, anisette: Option<Vec<u8>>) -> Vec<u8> {
     let mut d = plist::Dictionary::new();
     d.insert("appleID".into(), apple_id.into());
     d.insert("password".into(), password.into());
+    if let Some(state) = anisette {
+        d.insert("anisetteState".into(), plist::Value::Data(state));
+    }
     let mut out = Vec::new();
     let _ = plist::to_writer_xml(&mut out, &plist::Value::Dictionary(d));
     out

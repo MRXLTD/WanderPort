@@ -48,15 +48,16 @@ enum StoredFile: String, CaseIterable {
     }
 
     /// Apple ID sent by the WanderPort PC tool: Documents/WanderPort.wpaccount, a plist with
-    /// "appleID" and "password". Read once, then deleted (the password moves to the keychain).
-    static func takeAccountFromDocuments() -> (appleID: String, password: String)? {
+    /// "appleID" and "password", plus "anisetteState" when the PC signed in with it (the identity
+    /// Apple verified with a code). Read once, then deleted (the password moves to the keychain).
+    static func takeAccountFromDocuments() -> (appleID: String, password: String, anisette: Data?)? {
         let fm = FileManager.default
         let url = fm.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("WanderPort.wpaccount")
         guard let data = try? Data(contentsOf: url) else { return nil }
         try? fm.removeItem(at: url)
         guard let d = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let id = d["appleID"] as? String, let pw = d["password"] as? String, !id.isEmpty, !pw.isEmpty else { return nil }
-        return (id, pw)
+        return (id, pw, d["anisetteState"] as? Data)
     }
 
     /// A pairing file is a property list holding the host's keys and certificates.

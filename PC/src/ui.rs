@@ -11,7 +11,7 @@ use eframe::egui::{
     Shape, Stroke, TextEdit, TextureHandle, Vec2, epaint::Mesh, pos2, vec2,
 };
 
-use crate::{Device, Hub, Outcome, Service, Shared, device, install};
+use crate::{Device, Hub, Outcome, Service, Shared, device, device::AppInfo, install, update};
 
 const BLUE: Color32 = Color32::from_rgb(0x21, 0x96, 0xF3);
 const INDIGO: Color32 = Color32::from_rgb(0x3C, 0x0F, 0x8C);
@@ -117,10 +117,28 @@ struct Snapshot {
     pair_busy: bool,
     pair_result: Option<Outcome>,
     latest: Option<String>,
+    checked: bool,
+    pc_update: Option<u32>,
+    pc_updating: bool,
+    pc_update_error: Option<String>,
+    /// WanderPort on the selected iPhone: None while unknown, Some(None) if it isn't installed.
+    app: Option<Option<AppInfo>>,
+    signin_busy: bool,
+    signin_result: Option<Outcome>,
+    signed_in: Option<String>,
     busy: bool,
     stage: String,
     progress: Option<f32>,
     result: Option<Outcome>,
+}
+
+impl Snapshot {
+    /// The newest WanderPort build on GitHub, if the iPhone has an older one.
+    fn app_update(&self) -> Option<u32> {
+        let newest = self.latest.as_deref().and_then(update::build_number)?;
+        let installed = self.app.as_ref()?.as_ref()?.build?;
+        (newest > installed).then_some(newest)
+    }
 }
 
 pub struct App {
@@ -130,6 +148,8 @@ pub struct App {
     apple_id: String,
     password: String,
     send_account: bool,
+    /// Updating the WanderPort already on the iPhone: no pairing step needed.
+    updating: bool,
     done_message: String,
     _rt: tokio::runtime::Runtime,
 }
@@ -147,6 +167,7 @@ impl App {
             apple_id: String::new(),
             password: String::new(),
             send_account: true,
+            updating: false,
             done_message: String::new(),
             _rt: rt,
         }
@@ -166,6 +187,18 @@ impl App {
             pair_busy: s.pair_busy,
             pair_result: s.pair_result.clone(),
             latest: s.latest.clone(),
+            checked: s.checked,
+            pc_update: s.pc_update,
+            pc_updating: s.pc_updating,
+            pc_update_error: s.pc_update_error.clone(),
+            app: s
+                .app
+                .as_ref()
+                .filter(|(udid, _)| s.selected.as_ref() == Some(udid))
+                .map(|(_, info)| info.clone()),
+            signin_busy: s.signin_busy,
+            signin_result: s.signin_result.clone(),
+            signed_in: s.signed_in.clone(),
             busy: s.busy,
             stage: s.stage.clone(),
             progress: s.progress,
@@ -179,11 +212,34 @@ impl App {
                 s.result = None;
             }
         });
+        if matches!(page, Page::Welcome | Page::Connect) {
+            self.updating = false;
+        }
         self.page = page;
     }
 
     fn account_ready(&self) -> bool {
         self.apple_id.trim().contains('@') && !self.password.is_empty()
+    }
+
+    /// Signed in with exactly the Apple ID in the field.
+    fn signed_in(&self, snap: &Snapshot) -> bool {
+        snap.signed_in.as_deref() == Some(self.apple_id.trim())
+    }
+
+    /// Continue on the Apple ID step: sign in first (Apple may ask for a code), then move on.
+    fn account_continue(&mut self, snap: &Snapshot) {
+        if self.signed_in(snap) {
+            self.go(Page::Install);
+        } else if !snap.signin_busy {
+            self.hub.rt.spawn(install::sign_in(self.hub.clone(), self.apple_id.trim().to_string(), self.password.clone()));
+        }
+    }
+
+    /// "Update WanderPort": straight to the Apple ID, then Install. The app already has its pairing.
+    fn start_update(&mut self) {
+        self.go(Page::Account);
+        self.updating = true;
     }
 }
 
@@ -201,6 +257,21 @@ impl eframe::App for App {
             if let Some(m) = finished {
                 self.done_message = m;
                 self.page = Page::Done;
+            }
+        }
+
+        // Signed in on the Apple ID step: on to Install.
+        if self.page == Page::Account {
+            let ok = self.state(|s| {
+                if !s.signin_busy && matches!(s.signin_result, Some(Outcome::Ok(_))) {
+                    s.signin_result = None;
+                    true
+                } else {
+                    false
+                }
+            });
+            if ok {
+                self.go(Page::Install);
             }
         }
 
@@ -295,7 +366,7 @@ impl App {
     // ---- Footer: Back on the left, the next step on the right ----
 
     fn footer(&mut self, ui: &mut egui::Ui, rect: Rect, snap: &Snapshot) {
-        let busy = snap.busy || snap.pair_busy;
+        let busy = snap.busy || snap.pair_busy || snap.signin_busy || snap.pc_updating;
         let can_continue = match self.page {
             Page::Welcome => true,
             Page::Connect => snap.device.is_some(),
@@ -315,6 +386,8 @@ impl App {
                 if self.page == Page::Done {
                     self.password.clear();
                     self.go(Page::Connect);
+                } else if self.updating && self.page == Page::Account {
+                    self.go(Page::Connect);
                 } else {
                     let back = self.page.back();
                     self.go(back);
@@ -333,6 +406,7 @@ impl App {
             if footer_button(ui, "footer-next", text, pos2(rect.right() - SIDE, y), Align2::RIGHT_CENTER, true, enabled) {
                 match self.page {
                     Page::Done => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                    Page::Account => self.account_continue(snap),
                     _ => {
                         let next = self.page.next();
                         self.go(next);
@@ -349,13 +423,13 @@ impl App {
             Page::Welcome => self.welcome(ui, snap),
             Page::Connect => self.connect(ui, snap),
             Page::Pair => self.pair(ui, snap),
-            Page::Account => self.account(ui),
+            Page::Account => self.account(ui, snap),
             Page::Install => self.install(ui, snap),
             Page::Done => self.done(ui),
         }
     }
 
-    fn welcome(&self, ui: &mut egui::Ui, snap: &Snapshot) {
+    fn welcome(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         title(ui, None, "Welcome");
         body(ui, "This puts WanderPort on your iPhone and sets it up, so you can move your location from the iPhone itself. It takes a couple of minutes.");
         ui.add_space(6.0);
@@ -369,17 +443,73 @@ impl App {
             Service::Ready => good(ui, "Apple's device service is running"),
             Service::Checking => {}
         }
+        ui.add_space(10.0);
+        ui.label(RichText::new("Updates").font(FontId::new(15.0, bold())));
+        self.pc_status(ui, snap);
         ui.add_space(2.0);
-        muted(
-            ui,
-            &match &snap.latest {
-                Some(l) => format!("Newest version on GitHub: {l}"),
-                None => "Checking GitHub for the newest version…".into(),
-            },
-        );
+        self.app_status(ui, snap);
     }
 
-    fn connect(&self, ui: &mut egui::Ui, snap: &Snapshot) {
+    /// WanderPort PC itself: up to date, or a newer build to switch to.
+    fn pc_status(&self, ui: &mut egui::Ui, snap: &Snapshot) {
+        match (snap.pc_update, update::pc_build()) {
+            (Some(n), _) => {
+                if snap.pc_updating {
+                    working(ui, "Downloading the new WanderPort PC…");
+                } else {
+                    ui.label(RichText::new(format!("WanderPort PC build {n} is available")).font(FontId::new(14.5, bold())));
+                    if primary(ui, "Update and restart", true) {
+                        self.hub.rt.spawn(update::update_pc(self.hub.clone()));
+                    }
+                }
+                if let Some(e) = &snap.pc_update_error {
+                    bad(ui, e);
+                }
+            }
+            (None, Some(mine)) if snap.checked => good(ui, &format!("WanderPort PC is up to date (build {mine})")),
+            (None, None) if snap.checked => {}
+            _ => muted(ui, "Checking for a newer WanderPort PC…"),
+        }
+    }
+
+    /// WanderPort on the connected iPhone compared with the newest build on GitHub.
+    fn app_status(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
+        let newest = snap.latest.as_deref().and_then(update::build_number);
+        match (&snap.device, &snap.app) {
+            (Some(d), Some(Some(app))) => {
+                if let Some(n) = snap.app_update() {
+                    ui.label(
+                        RichText::new(format!("WanderPort on {} is {}; build {n} is available", d.name, app.label()))
+                            .font(FontId::new(14.5, bold())),
+                    );
+                    if primary(ui, "Update WanderPort", true) {
+                        self.start_update();
+                    }
+                } else if newest.is_some() {
+                    good(ui, &format!("WanderPort on {} is up to date ({})", d.name, app.label()));
+                } else {
+                    muted(ui, &format!("WanderPort on {}: {}", d.name, app.label()));
+                }
+            }
+            (Some(d), Some(None)) => muted(
+                ui,
+                &format!(
+                    "WanderPort isn't on {} yet. Newest: {}",
+                    d.name,
+                    snap.latest.clone().unwrap_or_else(|| "checking…".into())
+                ),
+            ),
+            _ => muted(
+                ui,
+                &match &snap.latest {
+                    Some(l) => format!("Newest WanderPort for iPhone: {l}. Connect your iPhone to compare."),
+                    None => "Checking GitHub for the newest WanderPort…".into(),
+                },
+            ),
+        }
+    }
+
+    fn connect(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         title(ui, Some(1), "Connect your iPhone");
         body(ui, "Plug your iPhone into this PC with a USB cable and unlock it. If it asks whether to trust this computer, tap Trust.");
         ui.add_space(8.0);
@@ -397,6 +527,10 @@ impl App {
             }
             (_, Some(d)) => {
                 device_tile(ui, d);
+                if snap.app.is_some() {
+                    ui.add_space(4.0);
+                    self.app_status(ui, snap);
+                }
                 if snap.devices.len() > 1 {
                     ui.add_space(4.0);
                     let mut sel = d.udid.clone();
@@ -469,36 +603,62 @@ impl App {
         }
     }
 
-    fn account(&mut self, ui: &mut egui::Ui) {
+    fn account(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         title(ui, Some(3), "Sign in with your Apple ID");
-        body(ui, "WanderPort is signed with your Apple ID, the same way iLoader does it. Your password isn't saved on this PC.");
+        body(
+            ui,
+            "WanderPort is signed with your Apple ID, the same way iLoader does it. When you continue, Apple may send a verification code to your devices: you enter it here, once. Your password isn't saved on this PC.",
+        );
         ui.add_space(8.0);
+        let locked = snap.signin_busy;
         label_small(ui, "Apple ID");
-        field(ui, &mut self.apple_id, "name@example.com", false);
+        let a = ui.add_enabled_ui(!locked, |ui| field(ui, &mut self.apple_id, "name@example.com", false)).inner;
         ui.add_space(2.0);
         label_small(ui, "Password");
-        let r = field(ui, &mut self.password, "Password", true);
-        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && self.account_ready() {
-            self.go(Page::Install);
+        let p = ui.add_enabled_ui(!locked, |ui| field(ui, &mut self.password, "Password", true)).inner;
+        if a.changed() || p.changed() {
+            self.state(|s| {
+                s.signed_in = None;
+                s.signin_result = None;
+            });
+        }
+        if p.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && self.account_ready() && !locked {
+            self.account_continue(snap);
         }
         ui.add_space(6.0);
-        ui.checkbox(&mut self.send_account, "Also give it to WanderPort, so the app can renew its signing by itself");
+        if snap.signin_busy {
+            working(ui, &snap.stage);
+            self.code_prompt(ui);
+        } else if let Some(Outcome::Err(e)) = &snap.signin_result {
+            bad(ui, e);
+        } else if self.signed_in(snap) {
+            good(ui, "Signed in");
+        }
+        ui.add_space(6.0);
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.checkbox(&mut self.send_account, "Also give it to WanderPort, so the app can renew its signing by itself");
+        });
         muted(
             ui,
-            "With a free Apple ID, apps stay signed for 7 days. With this on, WanderPort renews itself whenever it runs and only bothers you if that fails.",
+            "With a free Apple ID, apps stay signed for 7 days. With this on, WanderPort gets your Apple ID and this verified sign-in, so it renews itself without asking for a code.",
         );
     }
 
     fn install(&self, ui: &mut egui::Ui, snap: &Snapshot) {
-        title(ui, Some(4), "Install WanderPort");
+        title(ui, Some(4), if self.updating { "Update WanderPort" } else { "Install WanderPort" });
         let version = snap.latest.clone().unwrap_or_else(|| "the newest WanderPort".into());
-        body(
-            ui,
-            &format!(
+        let text = if self.updating {
+            format!(
+                "Downloads {version} from GitHub, signs it with your Apple ID and installs it over the one on your iPhone. Your settings and favourites stay.{}",
+                if self.send_account { " WanderPort also gets your Apple ID and the verified sign-in." } else { "" }
+            )
+        } else {
+            format!(
                 "Downloads {version} from GitHub, signs it with your Apple ID and installs it. Then WanderPort gets its pairing file{}.",
-                if self.send_account { " and your Apple ID" } else { "" }
-            ),
-        );
+                if self.send_account { ", your Apple ID and the verified sign-in" } else { "" }
+            )
+        };
+        body(ui, &text);
         ui.add_space(8.0);
         let Some(d) = &snap.device else {
             unplugged(ui);
@@ -513,7 +673,8 @@ impl App {
             self.cert_prompt(ui);
             return;
         }
-        if primary(ui, "Install WanderPort", snap.paired && self.account_ready()) {
+        let label = if self.updating { "Update WanderPort" } else { "Install WanderPort" };
+        if primary(ui, label, (snap.paired || self.updating) && self.account_ready()) {
             self.hub.rt.spawn(install::run(
                 self.hub.clone(),
                 d.udid.clone(),
@@ -527,7 +688,7 @@ impl App {
             bad(ui, e);
         }
         ui.add_space(8.0);
-        if link(ui, "Already installed? Only send the pairing file and Apple ID") {
+        if !self.updating && link(ui, "Already installed? Only send the pairing file and Apple ID") {
             let account = self
                 .send_account
                 .then(|| (self.apple_id.trim().to_string(), self.password.clone()))
@@ -541,10 +702,18 @@ impl App {
             ui.add_space(4.0);
             check_badge(ui, 64.0);
             ui.add_space(6.0);
-            ui.label(RichText::new("WanderPort is ready").font(FontId::new(24.0, bold())));
+            ui.label(
+                RichText::new(if self.updating { "WanderPort is updated" } else { "WanderPort is ready" })
+                    .font(FontId::new(24.0, bold())),
+            );
             muted(ui, &self.done_message);
         });
         ui.add_space(12.0);
+        if self.updating {
+            ui.label(RichText::new("Now, on your iPhone").font(FontId::new(15.0, bold())));
+            numbered(ui, 1, "Turn on LocalDevVPN and open WanderPort.");
+            return;
+        }
         ui.label(RichText::new("Now, on your iPhone").font(FontId::new(15.0, bold())));
         numbered(ui, 1, "Turn on Developer Mode: Settings › Privacy & Security › Developer Mode, then restart when asked.");
         numbered(ui, 2, "Trust your Apple ID: Settings › General › VPN & Device Management › your Apple ID › Trust.");

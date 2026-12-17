@@ -231,7 +231,12 @@ final class AppState: ObservableObject {
         } else {
             if let account = StoredFile.takeAccountFromDocuments() {
                 signing.saveAccount(appleID: account.appleID, password: account.password)
-                note("Apple ID received from the PC tool.")
+                if let state = account.anisette {
+                    signing.importVerifiedIdentity(state)
+                    note("Apple ID received from WanderPort PC, with its verified sign-in: renewing needs no code.")
+                } else {
+                    note("Apple ID received from WanderPort PC.")
+                }
                 flash("Apple ID saved", icon: "person.crop.circle.badge.checkmark")
             }
             name = StoredFile.importPairingFromDocuments()

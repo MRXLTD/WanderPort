@@ -21,6 +21,8 @@ final class SigningManager: ObservableObject {
     @Published private(set) var signedUntil: Date?
     @Published private(set) var busy = false
     @Published private(set) var status: String?
+    /// The sign-in identity came from WanderPort PC, where Apple verified it with a code.
+    @Published private(set) var verifiedOnPC = UserDefaults.standard.bool(forKey: "signingVerifiedOnPC")
     @Published var codeRequest: CodeRequest?
 
     struct CodeRequest: Identifiable {
@@ -61,8 +63,24 @@ final class SigningManager: ObservableObject {
         scheduleBackgroundRefresh()
     }
 
+    /// Where the native sign-in keeps its state; the anisette identity (the "computer" Apple
+    /// remembers after a 2-factor code) is the file anisette/ani_state.
+    static var storage: URL { StoredFile.directory.appendingPathComponent("Signing", isDirectory: true) }
+
+    /// Takes over the identity WanderPort PC signed in with. Apple already verified it with a code,
+    /// so WanderPort's own sign-ins (the signing refresh) need none.
+    func importVerifiedIdentity(_ state: Data) {
+        let dir = Self.storage.appendingPathComponent("anisette", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard (try? state.write(to: dir.appendingPathComponent("ani_state"), options: .atomic)) != nil else { return }
+        verifiedOnPC = true
+        UserDefaults.standard.set(true, forKey: "signingVerifiedOnPC")
+    }
+
     func removeAccount() {
-        appleID = ""
+        verifiedOnPC = false
+        UserDefaults.standard.removeObject(forKey: "signingVerifiedOnPC")
+        appleID = "
         UserDefaults.standard.removeObject(forKey: "signingAppleID")
         Keychain.delete()
         hasPassword = false
@@ -166,7 +184,7 @@ final class SigningManager: ObservableObject {
         defer { busy = false }
         status = "Signing in to Apple…"
 
-        let storage = StoredFile.directory.appendingPathComponent("Signing", isDirectory: true)
+        let storage = Self.storage
         try? FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
         let id = appleID
         let bridge = self.bridge

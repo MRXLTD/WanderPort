@@ -2,14 +2,19 @@
 //!
 //! 1. Connect the iPhone over USB.
 //! 2. Pair (the "Trust This Computer" record WanderPort uses to reach the phone over its VPN).
-//! 3. Apple ID (signs WanderPort, and optionally lets the app renew its own signing).
-//! 4. Install the newest WanderPort from GitHub, then hand it the pairing file and Apple ID.
+//! 3. Apple ID: signs in right away, so Apple's verification code is entered here, once.
+//! 4. Install the newest WanderPort from GitHub, then hand it the pairing file, the Apple ID and
+//!    the verified sign-in, so the app renews its signing without asking for a code.
+//!
+//! On start it also checks GitHub for a newer WanderPort PC and for a newer WanderPort than the
+//! one on the connected iPhone.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod device;
 mod install;
 mod ui;
+mod update;
 
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -61,6 +66,23 @@ pub struct Shared {
     pub pair_result: Option<Outcome>,
 
     pub latest: Option<String>,
+    /// The update check has finished.
+    pub checked: bool,
+    /// A newer WanderPort PC (its build number).
+    pub pc_update: Option<u32>,
+    pub pc_updating: bool,
+    pub pc_update_error: Option<String>,
+    /// WanderPort on an iPhone: (udid, the installed app or None if it isn't installed).
+    pub app: Option<(String, Option<device::AppInfo>)>,
+    /// Look at the installed app again (after pairing or installing).
+    pub app_recheck: bool,
+
+    /// Step 3: signing in to Apple.
+    pub signin_busy: bool,
+    pub signin_result: Option<Outcome>,
+    /// The Apple ID that signed in (with its code, if Apple asked for one).
+    pub signed_in: Option<String>,
+
     pub busy: bool,
     pub stage: String,
     pub progress: Option<f32>,
@@ -79,6 +101,15 @@ impl Shared {
             pair_busy: false,
             pair_result: None,
             latest: None,
+            checked: false,
+            pc_update: None,
+            pc_updating: false,
+            pc_update_error: None,
+            app: None,
+            app_recheck: false,
+            signin_busy: false,
+            signin_result: None,
+            signed_in: None,
             busy: false,
             stage: String::new(),
             progress: None,
@@ -142,7 +173,8 @@ fn main() -> eframe::Result {
                 rt: handle.clone(),
             };
             handle.spawn(device::watch(hub.clone()));
-            handle.spawn(install::check_latest(hub.clone()));
+            handle.spawn(update::check(hub.clone()));
+            handle.spawn(update::clean_up());
             Ok(Box::new(ui::App::new(hub, &cc.egui_ctx, rt)))
         }),
     )
