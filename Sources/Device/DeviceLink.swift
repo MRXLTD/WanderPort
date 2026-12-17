@@ -179,7 +179,11 @@ final class DeviceLink: @unchecked Sendable {
 
     func clearLocation() async throws {
         try await run { [self] in
+            // Always on a fresh connection: a socket that went stale while WanderPort was in the
+            // background can accept the write without the iPhone ever receiving it, and the
+            // virtual location would stay.
             do {
+                try reopenSimulator()
                 try sendClear()
             } catch {
                 try reopenSimulator()

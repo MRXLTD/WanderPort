@@ -41,7 +41,7 @@ struct PlacesView: View {
                 }
                 Spacer()
                 HStack(spacing: 6) {
-                    placeButton("car.fill", "Drive") {
+                    placeButton(Symbol.carSide, "Drive") {
                         Task { await state.travel(to: p, style: .drive) }
                     }
                     placeButton("figure.walk", "Walk") {
@@ -82,6 +82,13 @@ struct PlacesView: View {
         .buttonStyle(.borderless)   // keeps the three taps separate inside the list row
     }
 
+    private func routeDetail(_ r: SavedRoute) -> String {
+        var parts = [r.style.rawValue]
+        parts.append(r.style == .drive && r.followLimits == true ? "speed limits" : state.units.speed(r.speedKmh))
+        if !r.via.isEmpty { parts.append("\(r.via.count) stop\(r.via.count == 1 ? "" : "s")") }
+        return parts.joined(separator: " · ")
+    }
+
     @ViewBuilder private var routes: some View {
         if state.routes.isEmpty {
             Text("Set up a route, then tap ★ to save it here.").foregroundStyle(.secondary)
@@ -91,16 +98,13 @@ struct PlacesView: View {
                 Image(systemName: r.style.icon).foregroundStyle(Color.wpBlue).frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(r.name).lineLimit(1)
-                    Text("\(r.style.rawValue) · \(Int(r.speedKmh)) km/h\(r.via.isEmpty ? "" : " · \(r.via.count) stops")")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text(routeDetail(r)).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Start") {
+                placeButton(r.style.icon, r.style.rawValue) {
                     state.load(r)
                     Task { await state.playRoute() }
-                    dismiss()
                 }
-                .buttonStyle(.borderedProminent).controlSize(.small)
             }
             .contentShape(Rectangle())
             .onTapGesture { state.load(r); dismiss() }

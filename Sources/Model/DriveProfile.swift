@@ -58,65 +58,97 @@ struct DriveProfile {
 enum DriveProfileBuilder {
     static let accel = 2.0      // m/s², gentle acceleration
     static let brake = 2.5      // m/s², comfortable braking
+    static let lateral = 2.2    // m/s² sideways: how fast corners are taken
     static let stopChance = 0.5 // share of traffic lights that are red when you arrive
 
     /// - Parameters:
-    ///   - limits: follow posted speed limits (OpenStreetMap) instead of `fixedKmh`.
+    ///   - limits: follow speed limits (OpenStreetMap, plus the country's default limits) instead of `fixedKmh`.
     ///   - lights: wait at some traffic lights along the way.
-    ///   - fallbackKmh: average speed to use where no limit is known (Apple's estimate when available).
+    ///   - fallbackKmh: Apple's average speed for the route, used only if no road data can be loaded.
     @MainActor static func make(route: [CLLocationCoordinate2D], drive: Bool, fixedKmh: Double,
-                     limits: Bool, lights: Bool, fallbackKmh: Double?,
-                     log: (String) -> Void) async -> DriveProfile {
+                                limits: Bool, lights: Bool, fallbackKmh: Double?,
+                                log: (String) -> Void) async -> DriveProfile {
         let fixed = fixedKmh / 3.6
-        // Walking, or driving at a set speed without lights: constant speed, as before.
-        guard drive, route.count >= 2 else {
+        // Walking, or driving at a set speed without lights: constant speed.
+        guard drive, route.count >= 2, limits || lights else {
             return constant(route, fixed, builtKmh: fixedKmh)
         }
 
         var road: OSMRoadData?
-        if limits || lights {
-            do {
-                road = try await OSMRoadData.fetch(along: route)
-                log("Road data: \(road!.ways.count) roads, \(road!.signals.count) traffic lights.")
-            } catch {
-                log("Road data unavailable (\(error.localizedDescription)); using estimates.")
-            }
+        var country: String?
+        do {
+            async let code = countryCode(at: route[route.count / 2])
+            road = try await OSMRoadData.fetch(along: route)
+            country = await code
+            log("Road data: \(road!.ways.count) roads, \(road!.signals.count) traffic lights, country \(country ?? "unknown").")
+        } catch {
+            log("Road data unavailable (\(error.localizedDescription)).")
         }
+        let rules = SpeedRules(country: country)
 
         // 1. Densify to ≤20 m pieces so speed can change along long straight segments.
         var pts: [CLLocationCoordinate2D] = [route[0]]
-        var isCorner: [Double?] = [nil]   // corner speed limit at original vertices
-        var pieceLimit: [Double] = []     // m/s for the piece ending at each new point
-        let defaultLimit = (fallbackKmh ?? 50) / 3.6
-        let index = road.map { RoadIndex($0) }
-        for i in 0..<(route.count - 1) {
-            let a = route[i], b = route[i + 1]
-            let d = RouteMath.distance(a, b)
-            var limit = fixed
-            if limits {
-                let mid = RouteMath.interpolate(a, b, 0.5)
-                limit = (index?.limitKmh(near: mid, bearing: RouteMath.bearing(a, b)).map { $0 / 3.6 }) ?? (pieceLimit.last ?? defaultLimit)
-            }
-            let n = max(Int(ceil(d / 20)), 1)
-            for k in 1...n {
-                pts.append(RouteMath.interpolate(a, b, Double(k) / Double(n)))
-                pieceLimit.append(limit)
-                isCorner.append(nil)
-            }
-            if limits, i + 2 < route.count {
-                let turn = angle(RouteMath.bearing(a, b), RouteMath.bearing(b, route[i + 2]))
-                if RouteMath.distance(b, route[i + 2]) > 3 {
-                    if turn > 100 { isCorner[isCorner.count - 1] = 15 / 3.6 }
-                    else if turn > 60 { isCorner[isCorner.count - 1] = 22 / 3.6 }
-                    else if turn > 35 { isCorner[isCorner.count - 1] = 35 / 3.6 }
-                }
-            }
+        for (a, b) in zip(route, route.dropFirst()) {
+            let n = max(Int(ceil(RouteMath.distance(a, b) / 20)), 1)
+            for k in 1...n { pts.append(RouteMath.interpolate(a, b, Double(k) / Double(n))) }
         }
         var cum: [Double] = [0]
         for (a, b) in zip(pts, pts.dropFirst()) { cum.append(cum.last! + RouteMath.distance(a, b)) }
         let total = cum.last!
 
-        // 2. Red lights: real signal positions when known, otherwise sharp turns (junctions).
+        // 2. How sharply the road turns at each point (degrees over ±20 m), for corners and junctions.
+        var turn = [Double](repeating: 0, count: pts.count)
+        var radius = [Double](repeating: .infinity, count: pts.count)
+        for i in 1..<max(pts.count - 1, 1) {
+            var j = i, k = i
+            while j > 0 && cum[i] - cum[j] < 20 { j -= 1 }
+            while k < pts.count - 1 && cum[k] - cum[i] < 20 { k += 1 }
+            guard j < i, k > i, cum[i] - cum[j] > 2, cum[k] - cum[i] > 2 else { continue }
+            let deg = angle(RouteMath.bearing(pts[j], pts[i]), RouteMath.bearing(pts[i], pts[k]))
+            turn[i] = deg
+            if deg > 10 { radius[i] = (cum[k] - cum[j]) / (deg * .pi / 180) }
+        }
+
+        // 3. Speed limit of each piece.
+        var pieceLimit = [Double](repeating: fixed, count: pts.count - 1)
+        if limits {
+            if let road, !road.ways.isEmpty {
+                let index = RoadIndex(road)
+                let junctions = Self.junctions(road.ways, pts: pts, cum: cum)
+                var matched = [Double?](repeating: nil, count: pts.count - 1)
+                for i in 0..<(pts.count - 1) {
+                    let b = RouteMath.bearing(pts[i], pts[i + 1])
+                    guard let m = index.way(near: RouteMath.interpolate(pts[i], pts[i + 1], 0.5), bearing: b) else { continue }
+                    let at = (cum[i] + cum[i + 1]) / 2
+                    let nearby = junctions.filter { abs($0 - at) < 500 }.count
+                    matched[i] = rules.limitKmh(m.way, forward: m.forward, urban: nearby >= 4) / 3.6
+                }
+                if let first = matched.first(where: { $0 != nil }) ?? nil {
+                    // Pieces with no matching road keep the limit of the road before them.
+                    var last = first
+                    for i in matched.indices {
+                        if let m = matched[i] { last = m }
+                        pieceLimit[i] = last
+                    }
+                    let found = matched.compactMap { $0 }.count
+                    log("Speed limits matched on \(found * 100 / max(matched.count, 1))% of the route.")
+                } else {
+                    pieceLimit = .init(repeating: cruise(fallbackKmh), count: pts.count - 1)
+                    log("No roads matched; driving at about \(Int(cruise(fallbackKmh) * 3.6)) km/h.")
+                }
+            } else {
+                pieceLimit = .init(repeating: cruise(fallbackKmh), count: pts.count - 1)
+                log("No speed limits available; driving at about \(Int(cruise(fallbackKmh) * 3.6)) km/h.")
+            }
+            // Drivers hover just under the limit; vary it slowly so it doesn't look robotic.
+            var f = 0.98
+            for i in pieceLimit.indices {
+                if i % 20 == 0 { f = Double.random(in: 0.94...1.0) }
+                pieceLimit[i] *= f
+            }
+        }
+
+        // 4. Red lights: real signal positions when known, otherwise sharp turns (junctions).
         var stops: [DriveProfile.Stop] = []
         if lights {
             var candidates: [Double] = []
@@ -125,13 +157,7 @@ enum DriveProfileBuilder {
                     if let at = project(s, onto: pts, cum: cum, within: 20) { candidates.append(at) }
                 }
             } else {
-                for (i, c) in isCorner.enumerated() where c != nil && c! <= 22 / 3.6 { candidates.append(cum[i]) }
-                if !limits {   // corners weren't computed: find junction turns now
-                    for i in 1..<(route.count - 1) where angle(RouteMath.bearing(route[i - 1], route[i]),
-                                                               RouteMath.bearing(route[i], route[i + 1])) > 60 {
-                        if let at = project(route[i], onto: pts, cum: cum, within: 5) { candidates.append(at) }
-                    }
-                }
+                for i in turn.indices where turn[i] > 60 { candidates.append(cum[i]) }
             }
             candidates.sort()
             var last = -1000.0
@@ -144,19 +170,19 @@ enum DriveProfileBuilder {
             log("Traffic lights on route: \(stops.count) red.")
         }
 
-        // 3. Target speed at each point, then acceleration/braking limits.
+        // 5. Target speed at each point (limit, corners), then acceleration/braking limits.
         var v = [Double](repeating: 0, count: pts.count)
         for i in 0..<pts.count {
             let before = i > 0 ? pieceLimit[i - 1] : pieceLimit[0]
             let after = i < pieceLimit.count ? pieceLimit[i] : pieceLimit[pieceLimit.count - 1]
-            v[i] = min(before, after, isCorner[i] ?? .infinity)
+            let corner = limits && radius[i].isFinite ? max(sqrt(lateral * radius[i]), 12 / 3.6) : .infinity
+            v[i] = min(before, after, corner)
         }
         v[0] = 0; v[v.count - 1] = 0
         for s in stops {
             var lo = 0, hi = cum.count - 1
             while hi - lo > 1 { let m = (lo + hi) / 2; if cum[m] <= s.at { lo = m } else { hi = m } }
-            let i = (s.at - cum[lo] < cum[hi] - s.at) ? lo : hi
-            v[i] = 0
+            v[(s.at - cum[lo] < cum[hi] - s.at) ? lo : hi] = 0
         }
         for i in 1..<v.count { v[i] = min(v[i], sqrt(v[i - 1] * v[i - 1] + 2 * accel * (cum[i] - cum[i - 1]))) }
         for i in stride(from: v.count - 2, through: 0, by: -1) {
@@ -174,8 +200,64 @@ enum DriveProfileBuilder {
             for i in 0..<cum.count where v[i] == 0 && abs(cum[i] - s.at) < abs(cum[best] - s.at) { best = i }
             return .init(at: cum[best], seconds: s.seconds)
         }
+        if limits, let top = v.max() { log("Top speed on this route: \(Int(top * 3.6)) km/h.") }
         return DriveProfile(points: pts, cumulative: cum, speeds: v, timeAt: t, stops: stops,
                             builtKmh: limits ? nil : fixedKmh, usedRoadData: road != nil)
+    }
+
+    /// Cruising speed when nothing is known about the roads: Apple's average for the trip includes
+    /// slowing down and stopping, so the speed between those is higher.
+    private static func cruise(_ averageKmh: Double?) -> Double {
+        min(max((averageKmh ?? 40) * 1.35, 50), 110) / 3.6
+    }
+
+    @MainActor private static func countryCode(at c: CLLocationCoordinate2D) async -> String? {
+        try? await CLGeocoder().reverseGeocodeLocation(CLLocation(latitude: c.latitude, longitude: c.longitude))
+            .first?.isoCountryCode
+    }
+
+    /// Where side roads meet the route (metres from the start). Many of them close together means a
+    /// built-up area, where untagged roads take the urban limit.
+    private static func junctions(_ ways: [OSMRoadData.Way], pts: [CLLocationCoordinate2D], cum: [Double]) -> [Double] {
+        let cell = 0.002   // degrees, about 200 m
+        func key(_ c: CLLocationCoordinate2D) -> Int64 {
+            Int64(floor(c.latitude / cell)) << 32 | Int64(UInt32(bitPattern: Int32(floor(c.longitude / cell))))
+        }
+        var grid: [Int64: [Int]] = [:]
+        for i in pts.indices { grid[key(pts[i]), default: []].append(i) }
+
+        var out: [Double] = []
+        func near(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {   // fast, for short distances
+            let x = (a.longitude - b.longitude) * cos(a.latitude * .pi / 180) * 111_320
+            let y = (a.latitude - b.latitude) * 110_540
+            return (x * x + y * y).squareRoot()
+        }
+        for w in ways {
+            var hit: (Double, Int)?
+            for p in w.geometry {
+                let la = Int64(floor(p.latitude / cell)), lo = Int64(floor(p.longitude / cell))
+                for dla in -1...1 {
+                    for dlo in -1...1 {
+                        let k = (la + Int64(dla)) << 32 | Int64(UInt32(bitPattern: Int32(lo + Int64(dlo))))
+                        for i in grid[k] ?? [] {
+                            let d = near(p, pts[i])
+                            if d < 15, hit == nil || d < hit!.0 { hit = (d, i) }
+                        }
+                    }
+                }
+            }
+            guard let (_, i) = hit else { continue }
+            // A road running along the route is the route itself, not a side road.
+            let routeBearing = RouteMath.bearing(pts[max(i - 1, 0)], pts[min(i + 1, pts.count - 1)])
+            var along = false
+            for (a, b) in zip(w.geometry, w.geometry.dropFirst()) where Geo.pointToSegment(pts[i], a, b).0 < 15 {
+                var diff = abs(RouteMath.bearing(a, b) - routeBearing).truncatingRemainder(dividingBy: 180)
+                if diff > 90 { diff = 180 - diff }
+                if diff < 30 { along = true; break }
+            }
+            if !along { out.append(cum[i]) }
+        }
+        return out
     }
 
     private static func constant(_ route: [CLLocationCoordinate2D], _ v: Double, builtKmh: Double) -> DriveProfile {
@@ -205,46 +287,161 @@ enum DriveProfileBuilder {
     }
 }
 
+// MARK: - Speed limits
+
+/// Default speed limits by country, and reading OpenStreetMap's maxspeed tags.
+///
+/// OpenStreetMap stores posted limits as `maxspeed` on roads ("50", "30 mph", or a rule such as
+/// "LV:urban"). Where a road has no tag, the country's default for that kind of road applies:
+/// urban inside built-up areas, rural outside, and the motorway limit on motorways.
+struct SpeedRules {
+    let urban: Double, rural: Double, motorway: Double, trunk: Double
+
+    init(country: String?) {
+        // (urban, rural, motorway, expressway/trunk) in km/h.
+        let table: [String: (Double, Double, Double, Double)] = [
+            "LV": (50, 90, 110, 100), "LT": (50, 90, 130, 110), "EE": (50, 90, 110, 100),
+            "FI": (50, 80, 120, 100), "SE": (50, 70, 110, 90), "NO": (50, 80, 110, 90), "DK": (50, 80, 130, 90),
+            "PL": (50, 90, 140, 120), "DE": (50, 100, 130, 100), "AT": (50, 100, 130, 100), "CH": (50, 80, 120, 100),
+            "CZ": (50, 90, 130, 110), "SK": (50, 90, 130, 90), "HU": (50, 90, 130, 110), "RO": (50, 90, 130, 100),
+            "FR": (50, 80, 130, 110), "IT": (50, 90, 130, 110), "ES": (50, 90, 120, 100), "PT": (50, 90, 120, 100),
+            "NL": (50, 80, 100, 100), "BE": (50, 70, 120, 120), "IE": (50, 80, 120, 100), "GR": (50, 90, 130, 110),
+            "GB": (48.3, 96.6, 112.7, 112.7), "US": (40.2, 88.5, 112.7, 88.5), "CA": (50, 80, 100, 100),
+            "AU": (50, 100, 110, 110), "UA": (50, 90, 130, 110), "BY": (60, 90, 120, 90), "RU": (60, 90, 110, 90),
+            "TR": (50, 90, 120, 110),
+        ]
+        let v = table[country?.uppercased() ?? ""] ?? (50, 90, 120, 100)
+        urban = v.0; rural = v.1; motorway = v.2; trunk = v.3
+    }
+
+    enum Value { case kmh(Double), urban, rural, motorway, trunk }
+
+    /// "50", "30 mph", "LV:urban", "DE:zone30", "GB:nsl_single", "none", "walk".
+    static func parse(_ raw: String) -> Value? {
+        let t = raw.lowercased().trimmingCharacters(in: .whitespaces)
+        if t == "none" { return .kmh(130) }
+        if t.hasSuffix("walk") { return .kmh(7) }
+        if t.contains("living_street") { return .kmh(20) }
+        if t.contains("nsl_restricted") { return .kmh(48.3) }
+        if t.contains("nsl_single") { return .kmh(96.6) }
+        if t.contains("nsl_dual") { return .kmh(112.7) }
+        if t.contains("motorway") { return .motorway }
+        if t.contains("trunk") { return .trunk }
+        if t.contains("urban") { return .urban }
+        if t.contains("rural") { return .rural }
+        if let r = t.range(of: "zone") {
+            let n = t[r.upperBound...].drop { !$0.isNumber }.prefix { $0.isNumber }
+            if let v = Double(n), v > 0 { return .kmh(v) }
+        }
+        let digits = t.prefix { $0.isNumber || $0 == "." }
+        guard let n = Double(digits), n > 0 else { return nil }
+        return .kmh(t.contains("mph") ? n * 1.609 : n)
+    }
+
+    func kmh(_ v: Value) -> Double {
+        switch v {
+        case .kmh(let k): return k
+        case .urban: return urban
+        case .rural: return rural
+        case .motorway: return motorway
+        case .trunk: return trunk
+        }
+    }
+
+    /// The limit for travelling along `w` (in its drawing direction when `forward`).
+    func limitKmh(_ w: OSMRoadData.Way, forward: Bool, urban isUrban: Bool) -> Double {
+        let raw = (forward ? w.maxForward : w.maxBackward) ?? w.maxspeed
+        if let raw, let v = Self.parse(raw) { return kmh(v) }
+        if let hint = w.zone, let v = Self.parse(hint) { return kmh(v) }
+        switch w.highway {
+        case "motorway": return motorway
+        case "trunk": return isUrban ? max(urban, 70) : trunk
+        case "motorway_link", "trunk_link": return min(rural, 70)
+        case "primary_link", "secondary_link", "tertiary_link": return isUrban ? urban : min(rural, 70)
+        case "living_street": return 20
+        case "residential": return urban
+        default: return isUrban ? urban : rural   // primary, secondary, tertiary, unclassified, road
+        }
+    }
+}
+
 // MARK: - OpenStreetMap road data (speed limits and traffic signals) via the Overpass API
 
 struct OSMRoadData {
-    struct Way { var limitKmh: Double; var geometry: [CLLocationCoordinate2D]; var oneway: Bool }
+    struct Way {
+        var id: Int64
+        var highway: String
+        var maxspeed: String?
+        var maxForward: String?
+        var maxBackward: String?
+        var zone: String?          // maxspeed:type / source:maxspeed / zone:maxspeed, e.g. "LV:urban"
+        var geometry: [CLLocationCoordinate2D]
+        var oneway: Bool
+    }
     var ways: [Way]
     var signals: [CLLocationCoordinate2D]
 
-    static let endpoint = URL(string: "https://overpass-api.de/api/interpreter")!
+    /// Public Overpass servers, tried in turn (the main one is often busy).
+    static let endpoints = [
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+    ].compactMap(URL.init(string:))
 
-    /// Downloads the roads and traffic signals within a few metres of the route.
+    /// Downloads the roads and traffic signals along the route, in pieces of up to 40 km.
     static func fetch(along route: [CLLocationCoordinate2D]) async throws -> OSMRoadData {
-        let length = RouteMath.length(route)
-        let spacing = max(120, length / 250)
-        var samples: [CLLocationCoordinate2D] = [route[0]]
-        var since = 0.0
-        for (a, b) in zip(route, route.dropFirst()) {
-            since += RouteMath.distance(a, b)
-            if since >= spacing { samples.append(b); since = 0 }
+        let line = simplify(route, tolerance: 8)
+        var chunks: [[CLLocationCoordinate2D]] = [[line[0]]]
+        var length = 0.0
+        for (a, b) in zip(line, line.dropFirst()) {
+            length += RouteMath.distance(a, b)
+            chunks[chunks.count - 1].append(b)
+            if length > 40_000 { chunks.append([b]); length = 0 }
         }
-        if let l = route.last { samples.append(l) }
-        let line = samples.map { String(format: "%.6f,%.6f", $0.latitude, $0.longitude) }.joined(separator: ",")
+        chunks = chunks.filter { $0.count >= 2 }
+
+        var out = OSMRoadData(ways: [], signals: [])
+        var seen = Set<Int64>()
+        for chunk in chunks {
+            let part = try await fetchChunk(chunk)
+            for w in part.ways where seen.insert(w.id).inserted { out.ways.append(w) }
+            out.signals += part.signals
+        }
+        return out
+    }
+
+    private static func fetchChunk(_ line: [CLLocationCoordinate2D]) async throws -> OSMRoadData {
+        let coords = line.map { String(format: "%.6f,%.6f", $0.latitude, $0.longitude) }.joined(separator: ",")
         let roads = "motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|road|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link"
         let query = """
-        [out:json][timeout:40];
-        (way(around:25,\(line))["highway"~"^(\(roads))$"];
-         node(around:25,\(line))["highway"="traffic_signals"];);
+        [out:json][timeout:30];
+        (way(around:30,\(coords))["highway"~"^(\(roads))$"];
+         node(around:30,\(coords))["highway"="traffic_signals"];);
         out geom;
         """
-        var req = URLRequest(url: endpoint, timeoutInterval: 45)
-        req.httpMethod = "POST"
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.setValue("WanderPort/1.0", forHTTPHeaderField: "User-Agent")
         var allowed = CharacterSet.alphanumerics; allowed.insert(charactersIn: "-._~")
-        req.httpBody = ("data=" + (query.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")).data(using: .utf8)
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
-            throw NSError(domain: "Overpass", code: h.statusCode,
-                          userInfo: [NSLocalizedDescriptionKey: "OpenStreetMap server returned \(h.statusCode)"])
+        let body = ("data=" + (query.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")).data(using: .utf8)
+
+        var failures: [String] = []
+        for url in endpoints {
+            var req = URLRequest(url: url, timeoutInterval: 35)
+            req.httpMethod = "POST"
+            req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            req.setValue("WanderPort/1.1", forHTTPHeaderField: "User-Agent")
+            req.httpBody = body
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
+                    throw NSError(domain: "Overpass", code: h.statusCode,
+                                  userInfo: [NSLocalizedDescriptionKey: "\(url.host ?? "server") returned \(h.statusCode)"])
+                }
+                return try parse(data)
+            } catch {
+                failures.append("\(url.host ?? "?"): \(error.localizedDescription)")
+            }
         }
-        return try parse(data)
+        throw NSError(domain: "Overpass", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: failures.joined(separator: "; ")])
     }
 
     static func parse(_ data: Data) throws -> OSMRoadData {
@@ -261,55 +458,49 @@ struct OSMRoadData {
                     return .init(latitude: la, longitude: lo)
                 }
                 guard geom.count >= 2 else { continue }
-                ways.append(.init(limitKmh: limitKmh(tags), geometry: geom, oneway: tags["oneway"] == "yes"))
+                let id = (e["id"] as? NSNumber)?.int64Value ?? Int64(ways.count)
+                ways.append(.init(id: id, highway: tags["highway"] ?? "",
+                                  maxspeed: tags["maxspeed"], maxForward: tags["maxspeed:forward"],
+                                  maxBackward: tags["maxspeed:backward"],
+                                  zone: tags["maxspeed:type"] ?? tags["source:maxspeed"] ?? tags["zone:maxspeed"],
+                                  geometry: geom, oneway: tags["oneway"] == "yes"))
             }
         }
         return .init(ways: ways, signals: signals)
     }
 
-    /// Posted limit from OSM tags, or a typical speed for the road type when none is tagged.
-    static func limitKmh(_ tags: [String: String]) -> Double {
-        if let raw = tags["maxspeed"] ?? tags["maxspeed:forward"], let v = parseMaxspeed(raw) { return v }
-        switch tags["highway"] ?? "" {
-        case "motorway": return 110
-        case "trunk": return 90
-        case "primary": return 70
-        case "secondary": return 60
-        case "tertiary", "unclassified", "road": return 50
-        case "residential": return 40
-        case "motorway_link", "trunk_link": return 60
-        case "primary_link", "secondary_link", "tertiary_link": return 40
-        case "living_street": return 20
-        case "service": return 20
-        default: return 50
+    /// Douglas–Peucker: fewer points, same shape (within `tolerance` metres).
+    static func simplify(_ pts: [CLLocationCoordinate2D], tolerance: Double) -> [CLLocationCoordinate2D] {
+        guard pts.count > 2 else { return pts }
+        var keep = [Bool](repeating: false, count: pts.count)
+        keep[0] = true; keep[pts.count - 1] = true
+        var stack = [(0, pts.count - 1)]
+        while let (a, b) = stack.popLast() {
+            guard b > a + 1 else { continue }
+            var worst = 0.0, at = a
+            for i in (a + 1)..<b {
+                let d = Geo.pointToSegment(pts[i], pts[a], pts[b]).0
+                if d > worst { worst = d; at = i }
+            }
+            if worst > tolerance { keep[at] = true; stack.append((a, at)); stack.append((at, b)) }
         }
-    }
-
-    static func parseMaxspeed(_ s: String) -> Double? {
-        let t = s.lowercased().trimmingCharacters(in: .whitespaces)
-        if t == "none" { return 130 }
-        if t == "walk" { return 7 }
-        if t.hasSuffix(":urban") { return 50 }
-        if t.hasSuffix(":rural") { return 90 }
-        if t.hasSuffix(":motorway") { return 110 }
-        if t.hasSuffix(":trunk") { return 90 }
-        if t.hasSuffix(":living_street") { return 20 }
-        let digits = t.prefix { $0.isNumber || $0 == "." }
-        guard let n = Double(digits), n > 0 else { return nil }
-        return t.contains("mph") ? n * 1.609 : n
+        return pts.indices.filter { keep[$0] }.map { pts[$0] }
     }
 }
 
 /// Grid index of road segments, to find the road a route piece runs along.
 struct RoadIndex {
-    private struct Seg { let a: CLLocationCoordinate2D; let b: CLLocationCoordinate2D; let limit: Double }
+    struct Match { let way: OSMRoadData.Way; let forward: Bool }
+    private struct Seg { let a: CLLocationCoordinate2D; let b: CLLocationCoordinate2D; let way: Int }
     private var cells: [Int64: [Seg]] = [:]
+    private let ways: [OSMRoadData.Way]
     private let cell = 0.001   // degrees, about 110 m
 
     init(_ data: OSMRoadData) {
-        for w in data.ways {
+        ways = data.ways
+        for (n, w) in data.ways.enumerated() {
             for (a, b) in zip(w.geometry, w.geometry.dropFirst()) {
-                let s = Seg(a: a, b: b, limit: w.limitKmh)
+                let s = Seg(a: a, b: b, way: n)
                 for k in keys(minLat: min(a.latitude, b.latitude), maxLat: max(a.latitude, b.latitude),
                               minLon: min(a.longitude, b.longitude), maxLon: max(a.longitude, b.longitude)) {
                     cells[k, default: []].append(s)
@@ -328,19 +519,25 @@ struct RoadIndex {
         return out
     }
 
-    /// Limit of the nearest road within 20 m that runs roughly in the same direction.
-    func limitKmh(near p: CLLocationCoordinate2D, bearing: Double) -> Double? {
+    /// The nearest road within 25 m running in the travel direction (a one-way road the other way,
+    /// or a crossing road, doesn't count).
+    func way(near p: CLLocationCoordinate2D, bearing: Double) -> Match? {
         let la = Int(floor(p.latitude / cell)), lo = Int(floor(p.longitude / cell))
-        var best: (Double, Double)?
+        var best: (Double, Match)?
         for dla in -1...1 {
             for dlo in -1...1 {
                 for s in cells[key(la + dla, lo + dlo)] ?? [] {
                     let (d, _) = Geo.pointToSegment(p, s.a, s.b)
-                    guard d <= 20 else { continue }
-                    var diff = abs(RouteMath.bearing(s.a, s.b) - bearing).truncatingRemainder(dividingBy: 180)
-                    if diff > 90 { diff = 180 - diff }
-                    guard diff < 35 else { continue }   // a crossing road, not this one
-                    if best == nil || d < best!.0 { best = (d, s.limit) }
+                    guard d <= 25 else { continue }
+                    var diff = abs(RouteMath.bearing(s.a, s.b) - bearing).truncatingRemainder(dividingBy: 360)
+                    if diff > 180 { diff = 360 - diff }
+                    let forward = diff < 90
+                    let off = forward ? diff : 180 - diff
+                    guard off < 35 else { continue }                 // a crossing road
+                    let w = ways[s.way]
+                    if w.oneway && !forward { continue }             // the other carriageway
+                    let score = d + off * 0.2
+                    if best == nil || score < best!.0 { best = (score, Match(way: w, forward: forward)) }
                 }
             }
         }

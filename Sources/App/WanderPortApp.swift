@@ -22,6 +22,7 @@ struct WanderPortApp: App {
             ContentView()
                 .environmentObject(state)
                 .tint(.wpBlue)
+                .preferredColorScheme(state.appearance.scheme)
         }
     }
 }

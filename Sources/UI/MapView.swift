@@ -35,8 +35,10 @@ struct MapView: UIViewRepresentable {
         private var lastAnnotationKey = ""
         private var lastInsets = UIEdgeInsets.zero
         private var lastHeadingUp = false
-        /// The point the map was last centred on (until the user moves the map by hand).
+        /// The point the map was last centred on, and how many metres it showed across
+        /// (until the user moves the map by hand).
         private var focus: CLLocationCoordinate2D?
+        private var focusSpan: Double = 0
 
         init(state: AppState) { self.state = state }
 
@@ -79,7 +81,7 @@ struct MapView: UIViewRepresentable {
                 let first = lastInsets == .zero
                 lastInsets = insets
                 map.layoutMargins = UIEdgeInsets(top: insets.top + 4, left: 8, bottom: insets.bottom + 4, right: 8)
-                if !first, let f = focus, !state.following { recenter(on: f, in: map, animated: true) }
+                if !first, let f = focus, !state.following { show(f, span: focusSpan, in: map, duration: 0.35) }
             }
 
             // Camera.
@@ -125,56 +127,58 @@ struct MapView: UIViewRepresentable {
             guard let c = cmd.center else { return }
 
             if cmd.pitch == 0 && cmd.heading == nil {
-                // A plain "show this place": square of `distance` metres, centred in the visible area.
-                focus = c
-                let region = MKCoordinateRegion(center: c, latitudinalMeters: cmd.distance, longitudinalMeters: cmd.distance)
-                let tl = MKMapPoint(CLLocationCoordinate2D(latitude: c.latitude + region.span.latitudeDelta / 2,
-                                                           longitude: c.longitude - region.span.longitudeDelta / 2))
-                let br = MKMapPoint(CLLocationCoordinate2D(latitude: c.latitude - region.span.latitudeDelta / 2,
-                                                           longitude: c.longitude + region.span.longitudeDelta / 2))
-                let rect = MKMapRect(x: tl.x, y: tl.y, width: br.x - tl.x, height: br.y - tl.y)
-                map.setVisibleMapRect(rect, edgePadding: UIEdgeInsets(top: i.top, left: 0, bottom: i.bottom, right: 0),
-                                      animated: cmd.duration > 0)
+                // "Show this place": `distance` metres across the visible area, centred in it.
+                show(c, span: cmd.distance, in: map, duration: cmd.duration)
                 return
             }
 
             // Navigation camera (tilted, heading-up): put the car in the visible centre by moving the
-            // camera centre along the heading by the screen offset, measured at the current zoom.
+            // camera centre along the heading by the screen offset.
             focus = nil
             let heading = cmd.heading ?? map.camera.heading
-            let mid = CGPoint(x: map.bounds.midX, y: map.bounds.midY)
-            let dy = visibleCenter(in: map).y - mid.y           // negative: visible centre is above screen centre
-            let a = map.convert(mid, toCoordinateFrom: map)
-            let b = map.convert(CGPoint(x: mid.x, y: mid.y + 40), toCoordinateFrom: map)
-            let metresPerPoint = RouteMath.distance(a, b) / 40
-            let shift = dy * (metresPerPoint.isFinite ? metresPerPoint : 0)
+            let dy = visibleCenter(in: map).y - map.bounds.midY   // negative: visible centre is above screen centre
+            let shift = dy * metresPerPoint(atDistance: cmd.distance, in: map)
             let center = Self.move(c, bearing: heading, metres: shift)
             let cam = MKMapCamera(lookingAtCenter: center, fromDistance: cmd.distance, pitch: cmd.pitch, heading: heading)
-            if cmd.duration <= 0 {
-                map.setCamera(cam, animated: false)
-            } else {
-                UIView.animate(withDuration: cmd.duration, delay: 0,
-                               options: [.curveLinear, .beginFromCurrentState, .allowUserInteraction]) {
-                    map.camera = cam
-                }
-            }
+            animate(cam, on: map, duration: cmd.duration, linear: true)
         }
 
-        /// Moves the map (same zoom) so `c` sits in the visible centre.
-        @MainActor private func recenter(on c: CLLocationCoordinate2D, in map: MKMapView, animated: Bool) {
-            let p = map.convert(c, toPointTo: map)
-            let target = visibleCenter(in: map)
+        /// Metres per screen point at the centre of the map for a camera `distance` metres away.
+        /// Measured from the map as it is now (the ratio doesn't depend on zoom or tilt).
+        private func metresPerPoint(atDistance distance: Double, in map: MKMapView) -> Double {
             let mid = CGPoint(x: map.bounds.midX, y: map.bounds.midY)
-            let newCenter = map.convert(CGPoint(x: mid.x + (p.x - target.x), y: mid.y + (p.y - target.y)), toCoordinateFrom: map)
-            guard CLLocationCoordinate2DIsValid(newCenter) else { return }
-            let cam = map.camera.copy() as! MKMapCamera
-            cam.centerCoordinate = newCenter
-            if animated {
-                UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
+            let a = map.convert(CGPoint(x: mid.x - 50, y: mid.y), toCoordinateFrom: map)
+            let b = map.convert(CGPoint(x: mid.x + 50, y: mid.y), toCoordinateFrom: map)
+            let now = RouteMath.distance(a, b) / 100
+            let ratio = now / max(map.camera.centerCoordinateDistance, 1)
+            if ratio.isFinite && ratio > 0 { return distance * ratio }
+            return distance / 470   // typical iPhone value, if the map isn't laid out yet
+        }
+
+        /// Shows `c` straight down from above, `span` metres across the visible part of the map
+        /// (its shorter side), centred between the top buttons and the bottom panel.
+        @MainActor private func show(_ c: CLLocationCoordinate2D, span: Double, in map: MKMapView, duration: Double) {
+            focus = c
+            focusSpan = span
+            let visibleHeight = max(map.bounds.height - lastInsets.top - lastInsets.bottom, 120)
+            let across = min(visibleHeight, map.bounds.width)
+            let wantMPP = span / max(across, 1)
+            let distance = wantMPP / max(metresPerPoint(atDistance: 1, in: map), 1e-9)
+            let heading = map.camera.heading
+            let dy = visibleCenter(in: map).y - map.bounds.midY
+            let center = Self.move(c, bearing: heading, metres: dy * wantMPP)
+            let cam = MKMapCamera(lookingAtCenter: center, fromDistance: distance, pitch: 0, heading: heading)
+            animate(cam, on: map, duration: duration, linear: false)
+        }
+
+        @MainActor private func animate(_ cam: MKMapCamera, on map: MKMapView, duration: Double, linear: Bool) {
+            if duration <= 0 {
+                map.setCamera(cam, animated: false)
+            } else {
+                UIView.animate(withDuration: duration, delay: 0,
+                               options: [linear ? .curveLinear : .curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) {
                     map.camera = cam
                 }
-            } else {
-                map.camera = cam
             }
         }
 

@@ -3,11 +3,12 @@ import UniformTypeIdentifiers
 import CoreLocation
 
 enum Sheet: Identifiable {
-    case setup, places
+    case settings(SettingsPage?)
+    case places
     case search(SearchPurpose)
     var id: String {
         switch self {
-        case .setup: return "setup"
+        case .settings: return "settings"
         case .places: return "places"
         case .search(let p): return "search-\(p.rawValue)"
         }
@@ -40,13 +41,22 @@ struct ContentView: View {
                     .onChange(of: g.frame(in: .global).maxY) { setTopInset($0) }
             })
 
-            if let t = state.toast {
-                Text(t)
+            // Notifications sit just above the bottom panel.
+            VStack {
+                Spacer()
+                if let t = state.toast {
+                    HStack(spacing: 8) {
+                        Image(systemName: t.icon).foregroundStyle(t.tint)
+                        Text(t.text).lineLimit(2)
+                    }
                     .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .padding(.horizontal, 16).padding(.vertical, 11)
                     .background(.ultraThickMaterial, in: Capsule())
-                    .padding(.top, 116)
-                    .transition(.opacity)
+                    .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+                    .padding(.bottom, 10).padding(.horizontal, 16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .id(t.id)
+                }
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -64,12 +74,13 @@ struct ContentView: View {
         .sheet(item: $sheet) { s in
             Group {
                 switch s {
-                case .setup: SetupView()
+                case .settings(let page): SettingsView(start: page)
                 case .search(let purpose): SearchView(purpose: purpose)
                 case .places: PlacesView()
                 }
             }
             .environmentObject(state)
+            .preferredColorScheme(state.appearance.scheme)
         }
         .animation(.easeInOut(duration: 0.2), value: state.simulated != nil)
         .task {
@@ -101,7 +112,7 @@ struct ContentView: View {
 
     private var topBar: some View {
         HStack(spacing: 8) {
-            Button { sheet = .setup } label: {
+            Button { sheet = .settings(.setup) } label: {
                 HStack(spacing: 8) {
                     Circle().fill(statusColor).frame(width: 11, height: 11)
                     Text(statusText).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
@@ -115,21 +126,27 @@ struct ContentView: View {
 
             roundButton("magnifyingglass") { sheet = .search(.place) }
             roundButton("star") { sheet = .places }
-            roundButton("gearshape") { sheet = .setup }
+            roundButton("gearshape") { sheet = .settings(nil) }
         }
     }
 
     /// Shown while a simulated location is active; Stop restores the real GPS.
     private var simulationChip: some View {
         HStack(spacing: 10) {
-            if state.isPlaying && state.redLight == nil {
-                // A car (or walker) gently bobbing while the route plays; still when paused.
-                BobbingIcon(systemName: state.routeStyle == .walk ? "figure.walk" : "car.fill",
-                            moving: !state.isPaused && !state.linkLost)
-                    .foregroundStyle(Color.wpBlue)
+            if state.redLight != nil {
+                TrafficLightIcon(lit: 0).frame(width: 11, height: 22)
+            } else if state.isPlaying {
+                // A car bobbing along, or a person walking; still when paused.
+                Group {
+                    if state.routeStyle == .walk {
+                        WalkingFigure(moving: !state.isPaused && !state.linkLost)
+                    } else {
+                        DrivingCar(moving: !state.isPaused && !state.linkLost)
+                    }
+                }
+                .foregroundStyle(Color.wpBlue)
             } else {
-                Image(systemName: state.redLight != nil ? "light.beacon.max.fill" : "mappin.and.ellipse")
-                    .foregroundStyle(state.redLight != nil ? Color.red : Color.wpBlue)
+                Image(systemName: Symbol.teleport).foregroundStyle(Color.wpBlue)
             }
             Text(chipText)
                 .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
@@ -161,7 +178,7 @@ struct ContentView: View {
     private var chipText: String {
         if state.linkLost { return "Connection lost · retrying" }
         if let r = state.redLight { return "Red light · \(r) s" }
-        return state.isPlaying ? (state.routeStyle == .walk ? "Walking route" : "Driving route") : "Simulated location"
+        return state.isPlaying ? (state.routeStyle == .walk ? "Walking route" : "Driving route") : "Virtual location"
     }
 
     /// Compass button: north up, or the map turns with the phone.
@@ -262,21 +279,6 @@ struct CompassRose: View {
                 p.closeSubpath()
             }
             return p
-        }
-    }
-}
-
-
-/// An icon that bobs up and down a little, like a car on the road.
-struct BobbingIcon: View {
-    let systemName: String
-    let moving: Bool
-
-    var body: some View {
-        TimelineView(.animation(paused: !moving)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            Image(systemName: systemName)
-                .offset(y: moving ? CGFloat(sin(t * 2 * .pi * 1.6)) * 1.6 : 0)
         }
     }
 }

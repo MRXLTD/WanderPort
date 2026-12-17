@@ -46,7 +46,7 @@ struct ControlPanel: View {
     private var teleport: some View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
-                chip("Drift", icon: "dot.radiowaves.left.and.right", on: $state.drift)
+                chip("Natural drift", on: $state.drift) { Image(systemName: "scope") }
                 Spacer(minLength: 0)
             }
             Text(targetText)
@@ -59,7 +59,7 @@ struct ControlPanel: View {
                 Button {
                     if let t = state.target { Task { await state.teleport(to: t) } }
                 } label: {
-                    Label("Teleport", systemImage: "location.north.line.fill").frame(maxWidth: .infinity)
+                    Label("Teleport", systemImage: Symbol.teleport).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.wpGradient)
                 .disabled(state.target == nil)
@@ -67,10 +67,9 @@ struct ControlPanel: View {
                 Button {
                     placeName = ""; naming = true
                 } label: { Image(systemName: "star") }
-                .buttonStyle(.bordered)
+                .buttonStyle(.square)
                 .disabled(state.target == nil)
             }
-            .controlSize(.large)
         }
     }
 
@@ -106,8 +105,10 @@ struct ControlPanel: View {
                                options: RouteStyle.allCases.map { ($0, Text(Image(systemName: $0.icon))) })
                         .frame(width: 104)
                     if drive {
-                        chip("Limits", icon: "speedometer", on: $state.followLimits)
-                        chip("Lights", icon: "light.beacon.max", on: $state.trafficLights)
+                        chip("Limits", on: $state.followLimits) { Image(systemName: "speedometer") }
+                        chip("Lights", on: $state.trafficLights) {
+                            TrafficLightIcon(housing: state.trafficLights ? .white : .primary).frame(width: 10, height: 18)
+                        }
                     }
                     Spacer(minLength: 0)
                 }
@@ -116,8 +117,8 @@ struct ControlPanel: View {
             if !(drive && state.followLimits) {
                 HStack(spacing: 10) {
                     Image(systemName: state.routeStyle.icon).foregroundStyle(.secondary)
-                    Slider(value: $state.speedKmh, in: 1...150, step: 1)
-                    Text("\(Int(state.speedKmh)) km/h").font(.subheadline.monospacedDigit())
+                    Slider(value: speedBinding, in: speedRange, step: 1)
+                    Text(state.units.speed(state.speedKmh)).font(.subheadline.monospacedDigit())
                         .frame(width: 74, alignment: .trailing)
                 }
             }
@@ -136,8 +137,10 @@ struct ControlPanel: View {
                               systemImage: state.isPaused ? "play.fill" : "pause.fill").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.wpGradient)
-                    Button(role: .destructive) { state.stopRoute() } label: { Image(systemName: "stop.fill") }
-                        .buttonStyle(.bordered)
+                    Button { state.endRoute() } label: {
+                        Label("Stop", systemImage: "stop.fill").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.solid(.red))
                 } else {
                     Button { Task { await state.playRoute() } } label: {
                         Label(state.isBuilding ? "Building…" : "Start", systemImage: "play.fill").frame(maxWidth: .infinity)
@@ -146,12 +149,11 @@ struct ControlPanel: View {
                     .disabled(state.routeTo == nil || state.isBuilding)
 
                     Button { routeName = ""; namingRoute = true } label: { Image(systemName: "star") }
-                        .buttonStyle(.bordered).disabled(state.routeTo == nil)
+                        .buttonStyle(.square).disabled(state.routeTo == nil)
                     Button(role: .destructive) { state.clearRoute() } label: { Image(systemName: "trash") }
-                        .buttonStyle(.bordered).disabled(state.routeTo == nil && state.routeFrom == nil)
+                        .buttonStyle(.squareTinted(.red)).disabled(state.routeTo == nil && state.routeFrom == nil)
                 }
             }
-            .controlSize(.large)
         }
     }
 
@@ -170,11 +172,11 @@ struct ControlPanel: View {
         .buttonStyle(.plain)
     }
 
-    /// An on/off capsule for drive options.
-    private func chip(_ title: String, icon: String, on: Binding<Bool>) -> some View {
+    /// An on/off capsule for options (Natural drift, Limits, Lights).
+    private func chip<Icon: View>(_ title: String, on: Binding<Bool>, @ViewBuilder icon: () -> Icon) -> some View {
         Button { on.wrappedValue.toggle() } label: {
             HStack(spacing: 5) {
-                Image(systemName: icon)
+                icon()
                 Text(title).lineLimit(1)
             }
             .font(.subheadline.weight(.medium))
@@ -186,9 +188,28 @@ struct ControlPanel: View {
         .buttonStyle(.plain)
     }
 
+    /// Slider range in the chosen unit: walking 1–20 km/h (1–12 mph), driving 1–150 km/h (1–95 mph).
+    private var speedRange: ClosedRange<Double> {
+        switch (drive, state.speedUnit) {
+        case (true, .kmh): return 1...150
+        case (true, .mph): return 1...95
+        case (false, .kmh): return 1...20
+        case (false, .mph): return 1...12
+        }
+    }
+
+    /// The slider works in the chosen unit; the speed is kept in km/h.
+    private var speedBinding: Binding<Double> {
+        let f = state.speedUnit.kmh
+        return Binding(
+            get: { min(max((state.speedKmh / f).rounded(), speedRange.lowerBound), speedRange.upperBound) },
+            set: { state.speedKmh = $0 * f }
+        )
+    }
+
     private var routeSettingsText: String {
         var parts = [state.routeStyle.rawValue]
-        parts.append(drive && state.followLimits ? "speed limits" : "\(Int(state.speedKmh)) km/h")
+        parts.append(drive && state.followLimits ? "speed limits" : state.units.speed(state.speedKmh))
         if drive && state.trafficLights { parts.append("traffic lights") }
         return parts.joined(separator: " · ")
     }
@@ -199,16 +220,15 @@ struct ControlPanel: View {
             let left = max(state.routeTotal - state.travelled, 0)
             let secs = state.secondsLeft
             let arrive = Date().addingTimeInterval(secs).formatted(date: .omitted, time: .shortened)
-            let dist = left < 1000 ? "\(Int(left)) m" : String(format: "%.1f km", left / 1000)
-            let speed = state.isPaused || state.linkLost ? 0 : Int(state.currentKmh.rounded())
-            return "\(dist) left · \(Self.duration(secs)) · \(speed) km/h · arrive \(arrive)"
+            let speed = state.isPaused || state.linkLost ? 0 : state.currentKmh
+            return "\(state.units.distance(left)) left · \(Self.duration(secs)) · \(state.units.speed(speed)) · arrive \(arrive)"
         }
         guard state.routeTo != nil else { return "Pick a destination, or long‑press the map" }
         let km = state.routeLength / 1000
         let kind = state.path.count >= 2 ? "" : "≈ "
         var secs = km / max(state.speedKmh, 0.5) * 3600
         if drive && state.followLimits { secs = state.routeETA ?? km / 45 * 3600 }
-        return "\(kind)" + String(format: "%.1f km", km) + " · ~\(Self.duration(secs)) \(drive ? "driving" : "walking")"
+        return "\(kind)\(state.units.distance(state.routeLength)) · ~\(Self.duration(secs)) \(drive ? "driving" : "walking")"
     }
 
     static func duration(_ secs: Double) -> String {

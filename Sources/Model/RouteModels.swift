@@ -9,7 +9,7 @@ enum RouteStyle: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var transport: MKDirectionsTransportType { self == .drive ? .automobile : .walking }
     var defaultSpeed: Double { self == .drive ? 50 : 5 }
-    var icon: String { self == .drive ? "car.fill" : "figure.walk" }
+    var icon: String { self == .drive ? Symbol.carSide : Symbol.walk }
     /// Camera distance (m) while following playback, like a navigation app.
     var followDistance: Double { self == .drive ? 450 : 220 }
 }

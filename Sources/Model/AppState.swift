@@ -27,6 +27,18 @@ final class AppState: ObservableObject {
     @Published var keepLocationOnClose = UserDefaults.standard.bool(forKey: "keepLocationOnClose") {
         didSet { UserDefaults.standard.set(keepLocationOnClose, forKey: "keepLocationOnClose"); updateKeeper() }
     }
+    // Preferences
+    @Published var appearance = Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .system {
+        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "appearance") }
+    }
+    @Published var speedUnit = SpeedUnit(rawValue: UserDefaults.standard.string(forKey: "speedUnit") ?? "") ?? .kmh {
+        didSet { UserDefaults.standard.set(speedUnit.rawValue, forKey: "speedUnit") }
+    }
+    @Published var distanceUnit = DistanceUnit(rawValue: UserDefaults.standard.string(forKey: "distanceUnit") ?? "") ?? .km {
+        didSet { UserDefaults.standard.set(distanceUnit.rawValue, forKey: "distanceUnit") }
+    }
+    var units: Units { Units(speed: speedUnit, distance: distanceUnit) }
+
     @Published var busyText: String?   // e.g. "Downloading developer image…"
     @Published var filesVersion = 0 // bumps when an imported file changes, to refresh Setup
     @Published var log: [String] = []
@@ -53,7 +65,7 @@ final class AppState: ObservableObject {
     @Published var following = false   // camera follows route playback
     @Published var places: [SavedPlace] = PlacesStore.load()
     @Published var routes: [SavedRoute] = RoutesStore.load()
-    @Published var toast: String?
+    @Published var toast: Toast?
 
     // Route
     @Published var routeFrom: RouteStop? { didSet { path = [] } }   // nil = current location
@@ -132,9 +144,9 @@ final class AppState: ObservableObject {
 
     /// The Refresh signing now button.
     func refreshSigning() async {
-        guard await ensureConnected() else { flash("Connect first (LocalDevVPN on)"); return }
+        guard await ensureConnected() else { flash("Connect first (LocalDevVPN on)", icon: "exclamationmark.triangle.fill", tint: .orange); return }
         if await signing.refresh(link: link, log: { [weak self] in self?.note($0) }) {
-            flash("Signing renewed")
+            flash("Signing renewed", icon: "checkmark.seal.fill")
         }
     }
 
@@ -184,9 +196,10 @@ final class AppState: ObservableObject {
         if log.count > 200 { log.removeFirst(log.count - 200) }
     }
 
-    func flash(_ s: String) {
-        toast = s
-        Task { try? await Task.sleep(nanoseconds: 2_500_000_000); if toast == s { toast = nil } }
+    func flash(_ s: String, icon: String = "checkmark.circle.fill", tint: Color = .wpBlue) {
+        let t = Toast(text: s, icon: icon, tint: tint)
+        toast = t
+        Task { try? await Task.sleep(nanoseconds: 2_500_000_000); if toast == t { toast = nil } }
     }
 
     /// Background location keeps the process alive while a route plays.
@@ -208,21 +221,21 @@ final class AppState: ObservableObject {
                 name = url.lastPathComponent
             } else {
                 note("\(url.lastPathComponent) is not a pairing file.")
-                flash("Not a pairing file")
+                flash("Not a pairing file", icon: "exclamationmark.triangle.fill", tint: .orange)
                 return
             }
         } else {
             if let account = StoredFile.takeAccountFromDocuments() {
                 signing.saveAccount(appleID: account.appleID, password: account.password)
                 note("Apple ID received from the PC tool.")
-                flash("Apple ID saved")
+                flash("Apple ID saved", icon: "person.crop.circle.badge.checkmark")
             }
             name = StoredFile.importPairingFromDocuments()
         }
         guard let name else { return }
         filesVersion += 1
         note("Pairing file imported (\(name)).")
-        flash("Pairing file imported")
+        flash("Pairing file imported", icon: "doc.badge.plus")
         await connect()
     }
 
@@ -258,6 +271,7 @@ final class AppState: ObservableObject {
                                            signature: StoredFile.signature.load())
             }
             connection = .connected(r.iosVersion)
+            flash("Connected to iPhone", icon: "link")
             note("Connected. iOS \(r.iosVersion). Developer image \(r.imageWasAlreadyMounted ? "already mounted" : "mounted now").")
         } catch {
             let msg = error.localizedDescription
@@ -317,18 +331,18 @@ final class AppState: ObservableObject {
     // MARK: Teleport
 
     func teleport(to c: CLLocationCoordinate2D) async {
-        guard await ensureConnected() else { flash("Not connected, open Setup"); return }
+        guard await ensureConnected() else { flash("Not connected, open Setup", icon: "exclamationmark.triangle.fill", tint: .orange); return }
         do {
             try await link.setLocation(latitude: c.latitude, longitude: c.longitude)
             simulated = c
             driftCenter = c
             updateDrift()
-            show(c, distance: 250)   // street level
+            show(c, distance: Self.closeZoom)
             note(String(format: "Teleported to %.6f, %.6f", c.latitude, c.longitude))
-            flash("Location set")
+            flash("Location set", icon: Symbol.teleport)
         } catch {
             note("Teleport failed: \(error.localizedDescription)")
-            flash("Teleport failed")
+            flash("Teleport failed", icon: "exclamationmark.triangle.fill", tint: .orange)
         }
     }
 
@@ -402,21 +416,36 @@ final class AppState: ObservableObject {
         driftCenter = nil
         driftTask?.cancel(); driftTask = nil
         guard await ensureConnected() else { return }
+        let was = simulated
         do {
             try await link.clearLocation()
             simulated = nil
             ignoreRealUntil = Date().addingTimeInterval(4)   // iOS may still report the old fake fix briefly
             recenterOnRealFix = true
             note("Real GPS restored.")
-            flash("Real GPS restored")
+            flash("Real GPS restored", icon: "location.fill")
+            if let was { Task { await confirmCleared(was) } }
         } catch {
             note("Reset failed: \(error.localizedDescription)")
+            flash("Couldn't reach the iPhone", icon: "exclamationmark.triangle.fill", tint: .orange)
+        }
+    }
+
+    /// iOS keeps reporting the virtual location until the "clear" really arrives. If it still does
+    /// after a few seconds, send the clear again on a fresh connection.
+    private func confirmCleared(_ was: CLLocationCoordinate2D) async {
+        for attempt in 1...3 {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard simulated == nil, let now = deviceLocation, RouteMath.distance(now, was) < 3 else { return }
+            note("iPhone still reports the virtual location; clearing again (\(attempt)).")
+            try? await link.clearLocation()
         }
     }
 
     func savePlace(_ name: String, _ c: CLLocationCoordinate2D) {
         places.insert(SavedPlace(name: name.isEmpty ? "Pin" : name, latitude: c.latitude, longitude: c.longitude), at: 0)
         PlacesStore.save(places)
+        flash("Place saved to favourites", icon: "star.fill")
     }
 
     func deletePlaces(at offsets: IndexSet) {
@@ -449,6 +478,9 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Metres shown across the visible map for "show me this spot" (teleport, locate).
+    static let closeZoom = 150.0
+
     func show(_ c: CLLocationCoordinate2D, distance: Double = 900, duration: Double = 0.5) {
         camera = CameraCommand(center: c, distance: distance, duration: duration)
     }
@@ -463,11 +495,11 @@ final class AppState: ObservableObject {
         }
         following = false
         if let s = simulated {
-            show(s, distance: 250)
+            show(s, distance: Self.closeZoom)
         } else if let d = deviceLocation ?? realLocation {
-            show(d, distance: 250)
+            show(d, distance: Self.closeZoom)
         } else {
-            flash("Waiting for your location…")
+            flash("Waiting for your location…", icon: "location.circle")
         }
     }
 
@@ -509,9 +541,9 @@ final class AppState: ObservableObject {
     func clearRoute() { stopRoute(); routeFrom = nil; routeVia = []; routeTo = nil; path = []; progress = 0 }
 
     func buildRoute() async {
-        guard routeTo != nil else { flash("Choose a destination"); return }
+        guard routeTo != nil else { flash("Choose a destination", icon: "exclamationmark.triangle.fill", tint: .orange); return }
         let pts = routePoints
-        guard pts.count >= 2 else { flash("Waiting for your location…"); return }
+        guard pts.count >= 2 else { flash("Waiting for your location…", icon: "location.circle"); return }
         isBuilding = true
         defer { isBuilding = false }
         do {
@@ -520,7 +552,7 @@ final class AppState: ObservableObject {
         } catch {
             path = pts
             note("Directions failed (\(error.localizedDescription)); using straight lines.")
-            flash("No street route found, using straight lines")
+            flash("No street route found, using straight lines", icon: "exclamationmark.triangle.fill", tint: .orange)
         }
         if !isPlaying { camera = CameraCommand(fit: path) }
     }
@@ -530,10 +562,13 @@ final class AppState: ObservableObject {
         guard !isPlaying else { return }
         if path.count < 2 { await buildRoute() }
         guard path.count >= 2 else { return }
-        guard await ensureConnected() else { flash("Not connected, open Setup"); return }
+        guard await ensureConnected() else { flash("Not connected, open Setup", icon: "exclamationmark.triangle.fill", tint: .orange); return }
 
         driftTask?.cancel(); driftTask = nil; driftCenter = nil
+        if routeStyle == .walk { speedKmh = min(max(speedKmh, 1), 20) }
         isPlaying = true; isPaused = false; progress = 0
+        flash(routeStyle == .walk ? "Walking started" : "Driving started",
+              icon: routeStyle == .walk ? Symbol.walk : Symbol.carSide)
         following = true
         updateKeeper()
         let route = path
@@ -545,7 +580,20 @@ final class AppState: ObservableObject {
     /// The green Skip button on the red-light chip: pull away now.
     func skipRedLight() { skipLight = true; redLight = nil }
 
-    func pauseRoute() { if isPlaying { isPaused.toggle() } }
+    func pauseRoute() {
+        guard isPlaying else { return }
+        isPaused.toggle()
+        flash(isPaused ? "Paused" : "Resumed", icon: isPaused ? "pause.circle.fill" : "play.circle.fill")
+    }
+
+    /// The panel's Stop during a route: the route ends and the phone stays where it stopped.
+    func endRoute() {
+        guard isPlaying else { return }
+        stopRoute()
+        if let s = simulated { driftCenter = s; updateDrift() }
+        note("Route stopped.")
+        flash("Route stopped · location kept", icon: "stop.circle.fill")
+    }
 
     func stopRoute() {
         playTask?.cancel(); playTask = nil
@@ -561,13 +609,16 @@ final class AppState: ObservableObject {
     /// separately and never makes the car jump.
     private func runRoute(_ route: [CLLocationCoordinate2D]) async {
         let drive = routeStyle == .drive
-        if drive && (followLimits || trafficLights) { preparing = true; flash("Loading road data…") }
+        if drive && (followLimits || trafficLights) { preparing = true }
         let fallback = routeETA.flatMap { eta in eta > 0 ? RouteMath.length(route) / eta * 3.6 : nil }
         let profile = await DriveProfileBuilder.make(route: route, drive: drive, fixedKmh: speedKmh,
                                                      limits: drive && followLimits, lights: drive && trafficLights,
                                                      fallbackKmh: fallback, log: { [weak self] in self?.note($0) })
         preparing = false
         if Task.isCancelled { return }
+        if drive && followLimits && !profile.usedRoadData {
+            flash("Speed limits unavailable, using estimates", icon: "exclamationmark.triangle.fill", tint: .orange)
+        }
         let total = max(profile.total, 1)
         routeTotal = total
         travelled = 0
@@ -633,8 +684,9 @@ final class AppState: ObservableObject {
         isPlaying = false; isPaused = false
         following = false
         updateKeeper()
+        if let end = profile.points.last { driftCenter = end; updateDrift() }
         note("Route finished.")
-        flash("Route finished")
+        flash("Arrived", icon: "flag.checkered")
     }
 
     @discardableResult
@@ -654,7 +706,7 @@ final class AppState: ObservableObject {
     /// back. Returns false only if the route was stopped meanwhile.
     private func waitForLink(_ c: CLLocationCoordinate2D) async -> Bool {
         linkLost = true
-        flash("Connection lost, route paused")
+        flash("Connection lost, route paused", icon: "wifi.exclamationmark", tint: .orange)
         defer { linkLost = false }
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -662,7 +714,7 @@ final class AppState: ObservableObject {
             if isPaused { continue }   // the user paused too: wait for Resume before retrying
             if await send(c) {
                 note("Connection back, route resumed.")
-                flash("Connection back, route resumed")
+                flash("Connection back, route resumed", icon: "wifi")
                 return true
             }
         }
@@ -683,7 +735,7 @@ final class AppState: ObservableObject {
                            followLimits: followLimits, trafficLights: trafficLights)
         routes.insert(r, at: 0)
         RoutesStore.save(routes)
-        flash("Route saved")
+        flash("Route saved to favourites", icon: "star.fill")
     }
 
     func deleteRoutes(at offsets: IndexSet) {
@@ -708,7 +760,7 @@ final class AppState: ObservableObject {
         stopRoute()
         mode = .route
         routeStyle = r.style
-        speedKmh = r.speedKmh
+        speedKmh = r.style == .walk ? min(r.speedKmh, 20) : r.speedKmh
         if let f = r.followLimits { followLimits = f }
         if let t = r.trafficLights { trafficLights = t }
         routeFrom = r.from
@@ -718,4 +770,14 @@ final class AppState: ObservableObject {
         let pts = routePoints
         if pts.count >= 2 { camera = CameraCommand(fit: pts) }
     }
+}
+
+
+/// A short notification shown above the bottom panel.
+struct Toast: Equatable {
+    let id = UUID()
+    var text: String
+    var icon: String
+    var tint: Color
+    static func == (a: Toast, b: Toast) -> Bool { a.id == b.id }
 }
