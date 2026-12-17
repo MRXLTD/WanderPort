@@ -230,23 +230,29 @@ async fn ask_certs(hub: &Hub, certs: Vec<DevelopmentCertificate>) -> Option<Vec<
     answer
 }
 
-/// "Only send the pairing file": for when WanderPort is already installed.
-pub async fn send_pairing_only(hub: Hub, udid: String) {
+/// "Already installed?": sends the pairing file (and the Apple ID, if given) to the installed app.
+pub async fn send_files_only(hub: Hub, udid: String, account: Option<(String, String)>) {
     hub.with(|s| {
         s.busy = true;
         s.result = None;
-        s.stage = "Sending the pairing file to WanderPort…".into();
+        s.stage = "Sending to WanderPort…".into();
     });
     let pairing = hub.with(|s| s.pairing.clone());
     let result = match pairing {
-        Some((u, bytes)) if u == udid => device::send_to_app(&udid, &[(PAIRING_NAME, bytes)]).await,
+        Some((u, bytes)) if u == udid => {
+            let mut files: Vec<(&str, Vec<u8>)> = vec![(PAIRING_NAME, bytes)];
+            if let Some((id, pw)) = &account {
+                files.push((ACCOUNT_NAME, device::account_file(id, pw)));
+            }
+            device::send_to_app(&udid, &files).await
+        }
         _ => Err("Pair the iPhone first.".into()),
     };
     hub.with(|s| {
         s.busy = false;
         s.stage.clear();
         s.result = Some(match result {
-            Ok(()) => Outcome::Ok("Sent. Open WanderPort on your iPhone to finish.".into()),
+            Ok(()) => Outcome::Ok("Sent to WanderPort.".into()),
             Err(e) => Outcome::Err(e),
         });
     });

@@ -1,4 +1,4 @@
-//! WanderPort PC: installs WanderPort on an iPhone and sets it up, step by step.
+//! WanderPort PC: installs WanderPort on an iPhone and sets it up, one step per screen.
 //!
 //! 1. Connect the iPhone over USB.
 //! 2. Pair (the "Trust This Computer" record WanderPort uses to reach the phone over its VPN).
@@ -125,8 +125,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("WanderPort PC")
-            .with_inner_size([560.0, 820.0])
-            .with_min_inner_size([480.0, 640.0])
+            .with_inner_size([620.0, 720.0])
+            .with_min_inner_size([540.0, 640.0])
             .with_icon(Arc::new(icon)),
         ..Default::default()
     };
