@@ -67,14 +67,20 @@ jobs:
             -sdk iphoneos -configuration Release -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             CURRENT_PROJECT_VERSION=${{ github.run_number }} WP_COMMIT=$(git rev-parse --short HEAD) \
-            build | tee xcodebuild.log | grep -E "error:|warning: .*WanderPort|BUILD|Undefined symbol" || true
-          test -d build/Build/Products/Release-iphoneos/WanderPort.app
+            build 2>&1 | tee xcodebuild.log | { grep -E "error:|warning: .*WanderPort|BUILD|Undefined symbol" || true; }
+          # pipefail makes a failed xcodebuild fail this step; also make sure the app is complete
+          # (a failed build can leave an empty WanderPort.app behind).
+          APP=build/Build/Products/Release-iphoneos/WanderPort.app
+          test -f "$APP/WanderPort" && test -f "$APP/Info.plist" || { echo "WanderPort.app is incomplete" | tee -a xcodebuild.log; exit 1; }
 
       - name: Package IPA
         run: |
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/WanderPort.app Payload/
           zip -qry WanderPort.ipa Payload
+          SIZE=$(stat -f%z WanderPort.ipa)
+          echo "WanderPort.ipa: $SIZE bytes"
+          test "$SIZE" -gt 1000000 || { echo "error: WanderPort.ipa is only $SIZE bytes" | tee -a xcodebuild.log; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -150,8 +156,8 @@ jobs:
           xcodebuild -project WanderPort.xcodeproj -scheme WanderPort -sdk iphonesimulator -configuration Debug \
             -derivedDataPath simbuild ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
             CURRENT_PROJECT_VERSION=${{ github.run_number }} WP_COMMIT=$(git rev-parse --short HEAD) \
-            'LIBRARY_SEARCH_PATHS=$(PROJECT_DIR)/SimVendor/lib' build | tee sim-xcodebuild.log | grep -E "error:|BUILD" || true
-          test -d simbuild/Build/Products/Debug-iphonesimulator/WanderPort.app
+            'LIBRARY_SEARCH_PATHS=$(PROJECT_DIR)/SimVendor/lib' build 2>&1 | tee sim-xcodebuild.log | { grep -E "error:|BUILD" || true; }
+          test -f simbuild/Build/Products/Debug-iphonesimulator/WanderPort.app/Info.plist
 
       - name: Take screenshots
         id: take

@@ -233,6 +233,12 @@ async fn download(hub: &Hub, title: &str) -> Result<PathBuf, String> {
             stage(hub, &label, Some(bytes.len() as f32 / total));
         }
     }
+    if bytes.len() < 1_000_000 || !bytes.starts_with(b"PK") {
+        return Err(format!(
+            "The download of {title} from GitHub is incomplete ({} bytes). A new build may be on its way: try again in a few minutes.",
+            bytes.len()
+        ));
+    }
     let dir = std::env::temp_dir().join("WanderPortPC");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("WanderPort.ipa");

@@ -80,7 +80,7 @@ final class SigningManager: ObservableObject {
     func removeAccount() {
         verifiedOnPC = false
         UserDefaults.standard.removeObject(forKey: "signingVerifiedOnPC")
-        appleID = "
+        appleID = ""
         UserDefaults.standard.removeObject(forKey: "signingAppleID")
         Keychain.delete()
         hasPassword = false
