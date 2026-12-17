@@ -157,6 +157,8 @@ jobs:
         id: take
         if: steps.simbuild.outcome == 'success'
         continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           RUNTIME=$(xcrun simctl list runtimes iOS -j | python3 -c "import json,sys; r=[x for x in json.load(sys.stdin)['runtimes'] if x.get('isAvailable')]; print(r[-1]['identifier'])")
           UDID=$(xcrun simctl create shots com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$RUNTIME" 2>/dev/null \
@@ -175,20 +177,22 @@ jobs:
               xcrun simctl ui "$UDID" appearance "$3"
               xcrun simctl terminate "$UDID" com.local.wanderport >/dev/null 2>&1 || true
               sleep 2
-              xcrun simctl launch "$UDID" com.local.wanderport -WPDemo "$1"
-              for wait in 16 6 6; do
-                sleep $wait
-                xcrun simctl io "$UDID" screenshot --type=png "$f" >/dev/null
-                size=$(stat -f%z "$f")
-                if [ "$size" -gt 60000 ]; then echo "$2: $size bytes"; return 0; fi
-              done
-              echo "$2 looks blank ($size bytes), attempt $attempt"
+              DATA=$(xcrun simctl get_app_container "$UDID" com.local.wanderport data)
+              rm -f "$DATA/tmp/demo-ready.txt"
+              xcrun simctl launch "$UDID" com.local.wanderport -WPDemo "$1" >/dev/null
+              # The app writes the scene name to tmp/demo-ready.txt once the scene is set up.
+              for t in $(seq 1 45); do grep -qx "$1" "$DATA/tmp/demo-ready.txt" 2>/dev/null && break; sleep 1; done
+              sleep 10   # map tiles and animations
+              RUNNING=$(xcrun simctl spawn "$UDID" launchctl list | awk '/UIKitApplication:com.local.wanderport/ && $1 ~ /^[0-9]+$/')
+              if [ -n "$RUNNING" ] && grep -qx "$1" "$DATA/tmp/demo-ready.txt" 2>/dev/null; then
+                xcrun simctl io "$UDID" screenshot --type=png "$f" >/dev/null && { echo "$2: ok"; return 0; }
+              fi
+              echo "$2: app not ready or not running (attempt $attempt)"
             done
-            echo "::warning::$2 stayed blank"
-            ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i wanderport \
-              && head -c 6000 "$(ls -t ~/Library/Logs/DiagnosticReports/*WanderPort* | head -1)"
-            return 0
+            echo "::warning::$2 failed"
           }
+          # Let SpringBoard settle after boot and install before the first scene.
+          xcrun simctl launch "$UDID" com.local.wanderport -WPDemo settings >/dev/null; sleep 12
           shoot teleport teleport light
           shoot route route light
           shoot driving driving light
@@ -196,6 +200,14 @@ jobs:
           shoot settings settings light
           shoot driving driving-dark dark
           ls -la docs/screenshots
+          CRASHES=$(ls -t ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i wanderport | head -3)
+          if [ -n "$CRASHES" ]; then
+            for c in $CRASHES; do echo "== $c"; head -c 9000 ~/Library/Logs/DiagnosticReports/"$c"; echo; done > shots-crash.txt
+            echo "Crash reports from the screenshots of $(git rev-parse --short HEAD)." >> shots-crash.txt
+            gh release delete ci-log-shots -y --cleanup-tag || true
+            gh release create ci-log-shots shots-crash.txt --prerelease --latest=false \
+              --title "CI log (screenshot crashes)" --notes "Crash reports from the screenshots of $(git rev-parse --short HEAD)."
+          fi
 
       - name: Commit screenshots
         if: steps.take.outcome == 'success'

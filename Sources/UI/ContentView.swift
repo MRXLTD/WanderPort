@@ -86,6 +86,7 @@ struct ContentView: View {
         .task {
             if let scene = Demo.scene {   // README screenshots (Simulator only)
                 if let s = await state.startDemo(scene) { sheet = s }
+                Demo.markReady(scene)
                 return
             }
             state.startLocationUpdates()

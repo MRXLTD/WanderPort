@@ -8,6 +8,12 @@ enum Demo {
     static let scene = UserDefaults.standard.string(forKey: "WPDemo")
     static var active: Bool { scene != nil }
 
+    /// Tells the screenshot script the scene is set up (it waits for this file before shooting).
+    static func markReady(_ scene: String) {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("demo-ready.txt")
+        try? scene.write(to: url, atomically: true, encoding: .utf8)
+    }
+
     static let trafalgar = CLLocationCoordinate2D(latitude: 51.50803, longitude: -0.12804)
     static let towerBridge = CLLocationCoordinate2D(latitude: 51.50546, longitude: -0.07537)
     static let towerOfLondon = CLLocationCoordinate2D(latitude: 51.50812, longitude: -0.07595)
