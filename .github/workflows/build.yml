@@ -149,6 +149,7 @@ jobs:
           set -o pipefail
           xcodebuild -project WanderPort.xcodeproj -scheme WanderPort -sdk iphonesimulator -configuration Debug \
             -derivedDataPath simbuild ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} WP_COMMIT=$(git rev-parse --short HEAD) \
             'LIBRARY_SEARCH_PATHS=$(PROJECT_DIR)/SimVendor/lib' build | tee sim-xcodebuild.log | grep -E "error:|BUILD" || true
           test -d simbuild/Build/Products/Debug-iphonesimulator/WanderPort.app
 
@@ -169,11 +170,24 @@ jobs:
           xcrun simctl location "$UDID" set 51.50803,-0.12804 || true
           mkdir -p docs/screenshots
           shoot() {  # scene, file name, light/dark
-            xcrun simctl ui "$UDID" appearance "$3"
-            xcrun simctl terminate "$UDID" com.local.wanderport >/dev/null 2>&1 || true
-            xcrun simctl launch "$UDID" com.local.wanderport -WPDemo "$1"
-            sleep 16
-            xcrun simctl io "$UDID" screenshot --type=png "docs/screenshots/$2.png"
+            f="docs/screenshots/$2.png"
+            for attempt in 1 2 3; do
+              xcrun simctl ui "$UDID" appearance "$3"
+              xcrun simctl terminate "$UDID" com.local.wanderport >/dev/null 2>&1 || true
+              sleep 2
+              xcrun simctl launch "$UDID" com.local.wanderport -WPDemo "$1"
+              for wait in 16 6 6; do
+                sleep $wait
+                xcrun simctl io "$UDID" screenshot --type=png "$f" >/dev/null
+                size=$(stat -f%z "$f")
+                if [ "$size" -gt 60000 ]; then echo "$2: $size bytes"; return 0; fi
+              done
+              echo "$2 looks blank ($size bytes), attempt $attempt"
+            done
+            echo "::warning::$2 stayed blank"
+            ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i wanderport \
+              && head -c 6000 "$(ls -t ~/Library/Logs/DiagnosticReports/*WanderPort* | head -1)"
+            return 0
           }
           shoot teleport teleport light
           shoot route route light

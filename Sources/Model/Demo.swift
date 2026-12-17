@@ -90,7 +90,7 @@ extension AppState {
         travelled = at
         progress = at / total
         currentKmh = 47
-        secondsLeft = (routeETA ?? total / 8) * 0.66
+        secondsLeft = (total - at) / (30 / 3.6)   // city average with lights and junctions
         simulated = here
         deviceLocation = here
         following = true
