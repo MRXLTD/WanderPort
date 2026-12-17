@@ -138,9 +138,9 @@ struct ControlPanel: View {
                     }
                     .buttonStyle(.wpGradient)
                     Button { state.endRoute() } label: {
-                        Label("Stop", systemImage: "stop.fill").frame(maxWidth: .infinity)
+                        Label("Finish", systemImage: "flag.checkered").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.solid(.red))
+                    .buttonStyle(.tinted)
                 } else {
                     Button { Task { await state.playRoute() } } label: {
                         Label(state.isBuilding ? "Building…" : "Start", systemImage: "play.fill").frame(maxWidth: .infinity)

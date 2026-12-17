@@ -31,7 +31,7 @@ Built for **iOS 16** (tested on an iPhone 8 with iOS 16.7). The layout is sized 
 - **Traffic lights**: stops at some real traffic signals, with a green **Skip** button while you wait at a red light.
 - Or set a fixed speed: driving 1–150 km/h, walking 1–20 km/h (1–12 mph).
 - A live countdown: distance left, time left, current speed and arrival time.
-- **Pause**, **Resume** and **Stop** while a route plays. Stop ends the route and keeps you where you stopped.
+- **Pause**, **Resume** and **Finish** while a route plays. Finish ends the route early and keeps you where you are.
 - Keeps going in the background, and pauses by itself if the connection drops.
 
 ### Favourites

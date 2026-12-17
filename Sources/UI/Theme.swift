@@ -30,7 +30,23 @@ struct GradientButtonStyle: ButtonStyle {
     }
 }
 
-/// A filled button in one colour (the red Stop during a route).
+/// A light blue button with blue text, beside a gradient one (Finish during a route).
+struct TintedButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(Color.wpBlue)
+            .padding(.horizontal, 14)
+            .frame(height: Theme.buttonHeight)
+            .background(Color.wpBlue.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+    }
+}
+
+/// A filled button in one colour.
 struct SolidButtonStyle: ButtonStyle {
     var color: Color
     @Environment(\.isEnabled) private var isEnabled
@@ -64,6 +80,10 @@ struct SquareButtonStyle: ButtonStyle {
 
 extension ButtonStyle where Self == GradientButtonStyle {
     static var wpGradient: GradientButtonStyle { GradientButtonStyle() }
+}
+
+extension ButtonStyle where Self == TintedButtonStyle {
+    static var tinted: TintedButtonStyle { TintedButtonStyle() }
 }
 
 extension ButtonStyle where Self == SolidButtonStyle {

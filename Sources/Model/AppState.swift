@@ -587,13 +587,13 @@ final class AppState: ObservableObject {
         flash(isPaused ? "Paused" : "Resumed", icon: isPaused ? "pause.circle.fill" : "play.circle.fill")
     }
 
-    /// The panel's Stop during a route: the route ends and the phone stays where it stopped.
+    /// The panel's Finish during a route: the route ends and the phone stays where it is.
     func endRoute() {
         guard isPlaying else { return }
         stopRoute()
         if let s = simulated { driftCenter = s; updateDrift() }
-        note("Route stopped.")
-        flash("Route stopped · location kept", icon: "stop.circle.fill")
+        note("Route finished early.")
+        flash("Finished here · location kept", icon: "flag.checkered")
     }
 
     func stopRoute() {
